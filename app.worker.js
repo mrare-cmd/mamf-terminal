@@ -720,8 +720,9 @@ function cardView(D, c, ctx) {
   var A = {loanid: Object.assign({}, C0.loanid || {}, B.loanid || {}), owner360: B.owner360_build || B.owner360 || C0.owner360, mamfdeals: B.mamfdeals || C0.mamfdeals};
   /* each source's date: the tool's data date, or the date of the record the card came from */
   var whenTitle = null;
-  if (c.live) { when = c.live; whenTitle = TOOL_NAME[c.src] + " data as of " + mdy(c.live) + ", read live"; }
-  else if (c.src === "loanid") { var mk = via ? via.o.market : null; when = (A.loanid || {})[mk] || null; whenTitle = when ? "LoanID data as of " + mdy(when) : null; }
+  /* a card read live from /terminal/detail carries the same date as the section it belongs to: the live read is of the
+     same snapshot, and Owner 360's data date is its owners.json build, not the snapshot's */
+  if (c.src === "loanid") { var mk = via ? via.o.market : null; when = (A.loanid || {})[mk] || null; whenTitle = when ? "LoanID data as of " + mdy(when) : null; }
   else if (c.src === "owner360") { when = A.owner360 || null; whenTitle = when ? "Owner 360 data as of " + mdy(when) : null; }
   else if (c.src === "topa") { when = via ? via.o.date : null; whenTitle = when ? "From the TOPA filing of " + mdy(when) : null; }
   else if (c.src === "marketiq") { when = via ? via.o.on_market : null; whenTitle = when ? "From the MarketIQ listing of " + mdy(when) : null; }
