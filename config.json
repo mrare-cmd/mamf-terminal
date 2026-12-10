@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "about": "Kill switch per tool, read once at boot. embed = open inside the Terminal; newtab = open the standalone tool in a new tab; off = hide it.",
+  "tools": {
+    "loanid": "embed",
+    "owner360": "embed",
+    "topa": "embed",
+    "marketiq": "embed",
+    "mamfdeals": "embed"
+  }
+}

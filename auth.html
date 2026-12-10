@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Signing in - MAMF Terminal</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; align-items: center; justify-content: center; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d2430; background: #f7f7f5; }
+  p { margin: 0; max-width: 340px; text-align: center; }
+  a { color: inherit; }
+</style>
+</head>
+<body>
+<p id="msg">Finishing sign-in&hellip;</p>
+<script>
+/* Sign-in renewal popup for MAMF Terminal. The Worker's /callback returns here with #auth=<token> (worker:699-701) and
+   the ?n=<nonce> the Terminal put in the return URL when it opened this window.
+   The token is accepted only when that nonce matches the one the Terminal saved in localStorage ("mt_renew") within
+   the last 30 minutes, once. It is then left in "mt_handoff" (never written to hap_session here): the Terminal checks
+   whose token it is and asks before a different person replaces the one signed in. A link that carries someone's
+   #auth= but no matching nonce is ignored, so nobody can plant a session with a link.
+   The Terminal is told by BroadcastChannel "mt_auth" (the storage event also fires); the token is never in the message. */
+(function () {
+  var m = /[#&]auth=([^&]+)/.exec(location.hash || ""), n = new URLSearchParams(location.search).get("n"), ok = false, why = "";
+  try { history.replaceState(null, "", location.pathname); } catch (e) {}
+  var want = null;
+  try { want = JSON.parse(localStorage.getItem("mt_renew") || "null"); } catch (e) {}
+  if (!m) why = "Sign-in did not complete.";
+  else if (!n || !want || want.n !== n || !(Date.now() - (want.at || 0) < 30 * 60e3)) why = "This sign-in was not started from MAMF Terminal in this browser, so it was not used.";
+  else {
+    var t = null; try { t = decodeURIComponent(m[1]); } catch (e) {}
+    if (t) { try { localStorage.setItem("mt_handoff", JSON.stringify({n: n, t: t, at: Date.now()})); ok = true; } catch (e) { why = "This browser did not let the sign-in be saved."; } }
+    else why = "Sign-in did not complete.";
+  }
+  try { var bc = new BroadcastChannel("mt_auth"); bc.postMessage(ok ? {type: "token", n: n} : {type: "failed"}); bc.close(); } catch (e) {}
+  var msg = document.getElementById("msg");
+  if (!ok) { msg.textContent = why + " Close this window and try again from MAMF Terminal."; return; }
+  msg.textContent = "Signed in. You can close this window.";
+  setTimeout(function () {
+    try { window.close(); } catch (e) {}
+    /* opened as a normal tab (popup blocked or a direct visit): offer the way back */
+    setTimeout(function () { msg.textContent = "Signed in. "; var a = document.createElement("a"); a.href = "./"; a.textContent = "Return to MAMF Terminal"; msg.appendChild(a); msg.appendChild(document.createTextNode(".")); }, 300);
+  }, 150);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,56 @@
+/* MAMF Terminal: layout mechanics only. The grid (top bar across, rail below on the left, view and stage sharing the
+   remaining cell), frame stacking and hiding, and where overlays sit. Colours, type, spacing and every visual choice are
+   in app.css (design/DESIGN.md), which loads after this file and repeats the same grid, so either file alone lays the
+   page out the same way. */
+
+html, body { height: 100%; margin: 0; }
+[hidden] { display: none !important; }
+
+body.mt-app {
+  --mt-rail-w: 64px;
+  --mt-top-h: 52px;
+  display: grid;
+  grid-template-columns: var(--mt-rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--mt-top-h) minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
+}
+.mt-app > #mt-top { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; min-width: 0; position: relative; }
+.mt-app > #mt-rail { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.mt-app > #mt-view, .mt-app > #mt-stage { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; }
+
+/* rail */
+.mt-rail-group { display: flex; flex-direction: column; }
+.mt-rail-foot { margin-top: auto; }
+.mt-rail-item { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+
+/* top bar pieces */
+.mt-search { position: relative; flex: 0 1 560px; min-width: 300px; }
+.mt-search-field { display: flex; align-items: center; }
+.mt-search-input { flex: 1 1 auto; min-width: 0; }
+.mt-top-spacer { flex: 1 1 auto; }
+.mt-top-ctx { display: flex; align-items: center; flex: none; }
+#mt-user-menu { position: absolute; right: 12px; top: calc(var(--mt-top-h) - 4px); z-index: 50; }
+.mt-sr { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* page mode: native pages show, the stage keeps its size but is invisible.
+   tool mode: the stage shows, native pages are display:none (they are not maps). */
+#mt-view { overflow: auto; }
+#mt-stage { position: relative; }
+body[data-mode="tool"] #mt-view { display: none; }
+body.mt-app:not([data-mode="tool"]) > #mt-stage { visibility: hidden; }
+
+/* every tool frame always keeps the stage's full size: Leaflet flyTo throws and maps mis-size at 0x0 (redteam P1).
+   Inactive frames are hidden with visibility, never display:none; the shell also sets inert + aria-hidden. */
+.mt-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+.mt-frame.mt-off, .mt-frame[aria-hidden="true"] { visibility: hidden; pointer-events: none; }
+.mt-stage-wait { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; }
+.mt-stage-note { position: absolute; left: 50%; top: 12px; z-index: 3; transform: translateX(-50%); display: flex; align-items: center; }
+
+/* overlays */
+#mt-gate { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; overflow: auto; }
+.mt-gate-main { flex: 1 0 auto; display: flex; align-items: flex-start; justify-content: center; }
+.mt-renew-panel { position: fixed; top: calc(var(--mt-top-h) + 12px); right: 16px; z-index: 80; }
+#mt-toast { position: fixed; left: calc(var(--mt-rail-w) + 24px); bottom: 24px; z-index: 90; display: flex; flex-direction: column; align-items: flex-start; pointer-events: none; }
+.mt-toast { display: flex; align-items: center; pointer-events: auto; }
+.mt-dialog-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-start; justify-content: center; }
