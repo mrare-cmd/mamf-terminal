@@ -794,6 +794,9 @@ tr:hover > .mt-note-cell:empty::before, tr:focus-within > .mt-note-cell:empty::b
 .mt-flag--inline { margin-left: 6px; font-size: var(--mt-fs-meta); }
 .mt-empty-acts { display: flex; gap: var(--mt-s2); margin-top: var(--mt-s2); }
 .mt-fact-note { display: block; margin-top: 1px; font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-text-2); white-space: nowrap; }
+/* the Distress fact carries LoanID's own words: wrap them inside a column instead of stretching the fact row */
+.mt-fact[data-k="distress"] { max-width: 46ch; }
+.mt-fact[data-k="distress"] .mt-fact-value, .mt-fact[data-k="distress"] .mt-fact-note { white-space: normal; }
 .mt-fact-value a { color: inherit; text-decoration: underline; text-decoration-color: var(--mt-line-strong); text-underline-offset: 4px; text-decoration-thickness: 1px; }
 .mt-fact-value a:hover { text-decoration-color: currentColor; }
 

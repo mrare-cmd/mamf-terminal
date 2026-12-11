@@ -1842,7 +1842,16 @@ var Rec = {
     var it = det && !det.failed ? det[L.ref] : null, sc = it && it.ok && it.data ? it.data.score : null;
     var rs = sc && sc.reasons ? sc.reasons.filter(function (r) { return Rec.DISTRESS_RX.test(r); }) : [];
     var rec = /^active/.test(String(L.recorderRaw || "")) ? "Foreclosure under way" + ((/sale (\d{4}-\d{2}-\d{2})/.exec(L.recorderRaw) || [])[1] ? ", sale set for " + mdy(/sale (\d{4}-\d{2}-\d{2})/.exec(L.recorderRaw)[1]) : "") : null;
-    if (rs.length) return {text: rs[0], note: "LoanID score reason", title: rs.concat(rec ? [rec + " (DC recorder)"] : []).join("; ")};
+    /* a reason LoanID itself marks as old history ("history only, not scored") never outranks a current one or an open
+       foreclosure at the recorder. The fact shows the short name of the event; the date and LoanID's own caveat go in
+       the note under it, so a long score sentence is never the 18 px headline. */
+    var old = function (r) { return /history only|not scored/i.test(r); };
+    var cur = rs.filter(function (r) { return !old(r); }), pick = cur[0] || (rec ? null : rs[0]);
+    if (pick) {
+      var t = String(pick).replace(/^\s*distress\s*:\s*/i, ""), cut = t.search(/\s[—–-]\s/);
+      var head = (cut > 0 ? t.slice(0, cut) : t).trim(), tail = cut > 0 ? t.slice(cut).replace(/^\s[—–-]\s*/, "").trim() : "";
+      return {text: head.charAt(0).toUpperCase() + head.slice(1), note: (tail ? tail.charAt(0).toUpperCase() + tail.slice(1) + ". " : "") + "LoanID score reason", title: rs.concat(rec ? [rec + " (DC recorder)"] : []).join("; ")};
+    }
     if (rec) return {text: rec, note: "DC recorder, in LoanID", title: "The DC recorder lot status LoanID holds: " + (L.recorder || "")};
     if (L.distressed) return {text: "Flagged as distressed", note: "LoanID filter", title: "LoanID's Distressed filter is on for this building"};
     return null;
