@@ -188,5 +188,5 @@ function keyString(p) {      // display / index key of one part: "texas ave se|4
   return [p.dir, p.core, p.suf, p.quad, p.post].filter(Boolean).join(' ') + '|' + p.nums.map((n) => n[0] === n[1] ? n[0] : n[0] + '-' + n[1]).join(',');
 }
 
-const MATCHER_VERSION = 'ms3';   // ms3 (2026-12-10): the matching audit's rule changes (r2.md defects 1-9, recall rules)
+const MATCHER_VERSION = 'ms6';   // ms6 (2026-12-11): day2/possible.md - p-name needs a name word subset / same sale / equal units within 30 m, an alternate address alone links at most 1 km, p-sale over 500 m needs a shared name word (lib/join.js), MarketIQ listing city/state/ZIP tail stripped before matching (phase4 change 6 stays off: lib/join.js RULE_WEAK_RANGE_NEAR); ms5 (2026-12-10): phase4/audit.md - p-near and p-part switched off (lib/join.js RULE_P_NEAR / RULE_P_PART), defect 1 (no sale+cplx to a sibling building's row when the parcel has its own row of that sale); ms4 (2026-12-10): the re-audit's rule changes (phase3/audit.md fixes 1-6: weak unions, sale tiers, real scope, p-near corroboration, p-part, list groups); ms3: r2.md defects 1-9
 module.exports = { MATCHER_VERSION, norm, parseAddress, sameStreet, numsOverlap, partsMatch, km, keyString, single, span, dcQuad };

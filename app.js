@@ -54,7 +54,8 @@ function add(el, c) {
 function ico(name, size, extra) { return h("span", {class: "mt-ico" + (size ? " mt-ico--" + size : "") + " mt-ico-" + name + (extra ? " " + extra : ""), "aria-hidden": "true"}); }
 function clear(el) { while (el && el.firstChild) el.removeChild(el.firstChild); return el; }
 function isDate(s) { return typeof s === "string" && /^\d{4}-\d{2}-\d{2}/.test(s); }
-function mdy(s) { if (!isDate(s)) return null; return (+s.slice(5, 7)) + "/" + (+s.slice(8, 10)) + "/" + s.slice(0, 4); }
+/* only a date that exists is printed: "2026-13-45" is not shown as 13/45/2026 (review nit) */
+function mdy(s) { if (!isDate(s)) return null; var mo = +s.slice(5, 7), d = +s.slice(8, 10), y = +s.slice(0, 4), t = new Date(Date.UTC(y, mo - 1, d)); return t.getUTCMonth() === mo - 1 && t.getUTCDate() === d ? mo + "/" + d + "/" + y : null; }
 function money(v) {
   if (v == null || !isFinite(v)) return null;
   var a = Math.abs(v), sg = v < 0 ? "−" : "";
@@ -99,7 +100,10 @@ function link(rt, text, cls, extra) {
   a.addEventListener("click", function (e) { if (!plainClick(e)) return; e.preventDefault(); go(rt); });
   return a;
 }
-function go(rt) { MT.router.go(rt); }
+/* a phone number or an email typed into search replaces the current history entry instead of adding one, so it does not
+   stay in the browser's history after sign-out (the shell also strips q from the address bar then; review nit) */
+function contactQ(q) { q = String(q || "").trim(); return /@/.test(q) || (/^[\d\s().+\-\/]+$/.test(q) && q.replace(/\D/g, "").length >= 4); }
+function go(rt) { MT.router.go(rt, rt && rt.v === "search" && contactQ(rt.q) ? {replace: true} : undefined); }
 /* per-user keys mt_<what>:<email>. `email` names the owner explicitly (the watchlist keeps the email it was loaded
    for, so nothing of one person is ever saved under another's key); otherwise the signed-in user. */
 function me() { return MT.auth.user ? String(MT.auth.user.email || "").trim().toLowerCase() : ""; }
@@ -301,11 +305,34 @@ var Watch = {
     Watch.save(); Watch.emit(); Watch.flush();
     if (!quiet) toast("Watching " + (dispAddr(it.label) || "this building") + ".");
   },
+  /* adds the items not watched yet; returns the refs it added (so Undo and "Stop watching all" touch only those) */
   addMany: function (items) {
-    if (!Watch.mine()) return;
-    items.forEach(function (it) { Watch.items.set(it.ref, Object.assign({at: now()}, it)); Watch.queue.push({op: "add", item: Object.assign({at: now()}, it), email: Watch.email}); });
+    if (!Watch.mine()) return [];
+    var added = [];
+    items.forEach(function (it) {
+      if (Watch.items.has(it.ref)) return;
+      var x = Object.assign({at: now(), kind: "building"}, it);
+      Watch.items.set(x.ref, x); added.push(x.ref);
+      Watch.queue = Watch.queue.filter(function (q) { return (q.item ? q.item.ref : q.ref) !== x.ref; });
+      Watch.queue.push({op: "add", item: x, email: Watch.email});
+    });
     Watch.save(); Watch.emit(); Watch.flush();
+    return added;
   },
+  /* removes several; returns the removed items as they were (Added date kept), for Undo */
+  removeMany: function (refs) {
+    if (!Watch.mine()) return [];
+    var gone = [];
+    refs.forEach(function (ref) {
+      var it = Watch.items.get(ref); if (!it) return;
+      gone.push(it); Watch.items.delete(ref);
+      Watch.queue = Watch.queue.filter(function (q) { return (q.item ? q.item.ref : q.ref) !== ref; });
+      Watch.queue.push({op: "del", ref: ref, email: Watch.email});
+    });
+    Watch.save(); Watch.emit(); Watch.flush();
+    return gone;
+  },
+  restore: function (items) { Watch.addMany(items.map(function (it) { return {ref: it.ref, label: it.label, kind: it.kind || "building", addr: it.addr, at: it.at}; })); },
   remove: function (ref, quiet) {
     var it = Watch.items.get(ref); if (!it || !Watch.mine()) return;
     Watch.items.delete(ref);
@@ -447,27 +474,97 @@ var Menu = {
 document.addEventListener("mousedown", function (e) { if (Menu.el && !Menu.el.contains(e.target) && e.target !== Menu.owner && !(Menu.owner && Menu.owner.contains(e.target))) Menu.close(); }, true);
 
 /* ============================================================================================ opening tools */
+/* opt: {addr (LoanID's own address, the fallback when an id was re-keyed), fromLabel (the back link's words), focus
+   (Owner 360: "notes"), anchor (the data-open / data-ref of the row or button this came from: focused again on return),
+   search (words for "Search the Terminal" when the tool cannot show it)} */
 function openInTool(ref, opt) {
   opt = opt || {};
-  var pr = DRV.parseRef(ref); if (!pr) return;
+  var pr = DRV.parseRef(ref); if (!pr) return Promise.resolve(null);
   var t = Object.assign({}, pr.target);
   if (opt.addr && pr.tool === "loanid") t.addr = opt.addr;
-  var from = opt.fromLabel ? {label: opt.fromLabel, route: MT.router.current(), scroll: $("mt-view") ? $("mt-view").scrollTop : 0} : null;
+  if (opt.focus) t.focus = opt.focus;
+  var from = opt.fromLabel ? {label: opt.fromLabel, route: MT.router.current(), scroll: $("mt-view") ? $("mt-view").scrollTop : 0, anchor: opt.anchor || null} : null;
   var name = TOOL_NAME[pr.tool];
   return MT.frames.open(pr.tool, t, {from: from}).then(function (res) {
     App.lastOpen = res;
     if (!res) return res;
-    if (res.ok && pr.target.view === "comps") toast("Opened the Sales Comps list in " + name + ". It has no page for a single comp.");
-    else if (res.ok && res.how === "reload") toast(name + " was reloaded to show it.");
+    if (res.ok && res.how === "reload") toast(name + " was reloaded to show it.");
     else if (res.ok && res.how === "address") toast("Found by address in " + name + ": this record's id is not in " + name + "'s current data, and one record there has the address.");
     else if (res.how === "busy") toast("Kept your unsaved form in " + name + ". Save it, then open the record again.");
     else if (res.how === "newtab") toast(res.ok ? "Opened " + name + " in a new tab." : "The browser blocked the new tab for " + name + ".", res.ok ? null : {tone: "error"});
     else if (res.how === "off") { /* the shell says so */ }
-    else if (!res.ok && res.how !== "superseded") toast("Couldn’t open that record in " + name + "." + (res.note ? " " + res.note.replace(/\.?$/, ".") : ""), {tone: "error"});
+    else if (!res.ok && res.how !== "superseded") {
+      var q = opt.search || null;
+      toast("Couldn’t open that record in " + name + "." + (res.note ? " " + res.note.replace(/\.?$/, ".") : ""), {tone: "error", action: q ? {label: "Search the Terminal", run: function () { MT.frames.back(); setTimeout(function () { Search.input.value = q; Search.input.focus(); Search.run(q, perf()); }, 50); }} : null});
+    }
     return res;
   });
 }
 App.openInTool = openInTool;
+
+/* ============================================================================================ "Open in <tool>" controls
+   DESIGN.md section 15. One per item, in the tool's colour with its icon (site/color.css, .mt-btn--tool[data-tool]);
+   each opens the exact item in that tool's frame inside the Terminal, with the back link to this page. A tool that
+   config.json turns off gets no button (never offer a control that cannot land). */
+var TOOL_SHORT = {loanid: "LoanID", owner360: "Owner 360", topa: "TOPA", marketiq: "MarketIQ", mamfdeals: "MAMF Deals"};
+function toolMode(tool) { var c = MT.config && MT.config.tools; return c && c[tool] || "embed"; }
+/* the words of the page the user is on, for the tool bar's back link */
+function pageLabel() {
+  var v = Views.cur, p = Views.params || {};
+  if (v === "rec") return Rec.m && Rec.m.title || "Back";
+  if (v === "watch") return "Watchlist";
+  if (v === "search") return p.q ? "Results for “" + p.q + "”" : "Search";
+  return "Today";
+}
+/* o: {lead (the words before the tool's name: "Open in ", "Open property in " where the tool lands near the item,
+   "Open owner in "), short (the tool's name only, in a table under an "Open in" header), shortLabel, what (the item,
+   for screen readers), title, addr, focus, from, search, cls, quiet (a text button), before (runs first)}.
+   Below 1280 px a row button keeps only the tool's name (.mt-open-lead is hidden there); its aria-label is always whole. */
+function toolBtn(ref, o) {
+  o = o || {};
+  var pr = DRV.parseRef(ref); if (!pr || toolMode(pr.tool) === "off") return null;
+  var name = TOOL_NAME[pr.tool], lead = o.lead != null ? o.lead : "Open in ", full = lead + name;
+  if (toolMode(pr.tool) === "newtab") full += ", in a new tab";
+  /* one text box inside the button (its flex gap is for the icon): "Open in " and the name side by side */
+  var vis = o.short ? (o.shortLabel || TOOL_SHORT[pr.tool]) : o.quiet ? (o.shortLabel || name) : h("span", {class: "mt-open-label"}, h("span", {class: "mt-open-lead"}, lead), name);
+  var b = h("button", {class: (o.quiet ? "mt-tool-name mt-tool-link" : "mt-btn mt-btn--sm mt-btn--tool") + (o.cls ? " " + o.cls : ""), type: "button", dataset: {tool: pr.tool, open: ref},
+    title: o.title || (o.short || o.quiet ? full : null), "aria-label": full + (o.what ? ": " + o.what : "")}, vis);
+  b.addEventListener("click", function (e) { e.stopPropagation(); e.preventDefault(); if (o.before) o.before(); openBtn(b, ref, o); });
+  return b;
+}
+function openBtn(el, ref, o) {
+  o = o || {};
+  var row = el.closest && el.closest("tr[data-ref], .mt-feed-row[data-key], .mt-sp-row[data-ref], .mt-ref[data-ref], .mt-loan[data-ref], .mt-owner[data-ref]");
+  var anchor = {open: ref, row: row && row.matches("tr, .mt-feed-row") ? (row.dataset.key ? "key:" + row.dataset.key : "ref:" + row.dataset.ref) : null};
+  /* which of the page's buttons for this record it was (the page is drawn the same way on return) */
+  var view = $("mt-view"); anchor.nth = view && view.contains(el) ? Array.prototype.indexOf.call(view.querySelectorAll('[data-open="' + CSS.escape(ref) + '"]'), el) : -1;
+  return openInTool(ref, {addr: o.addr, fromLabel: o.from || pageLabel(), focus: o.focus, anchor: anchor, search: o.search || (Rec.m && Views.cur === "rec" ? Rec.m.title : null)});
+}
+/* a source named in words: its tool's name with the tool's colour and icon (DESIGN.md section 3) */
+function toolName(tool, text) { return TOOL_NAME[tool] ? h("span", {class: "mt-tool-name", dataset: {tool: tool}}, text || TOOL_NAME[tool]) : h("span", null, text || ""); }
+/* the "O" key on a row: its first "Open in" button */
+function openKey(e, el) {
+  if ((e.key !== "o" && e.key !== "O") || e.ctrlKey || e.metaKey || e.altKey) return false;
+  var b = el && el.querySelector(".mt-btn--tool[data-open], .mt-tool-link[data-open]"); if (!b) return false;
+  b.click(); return true;
+}
+/* back from a tool: the row or button the user came from has the focus again (links.md 12e) */
+MT.on("back", function (b) { refocus.tries = 0; App.refocus = b && b.anchor ? {anchor: b.anchor, k: Views.key(b.route), at: now()} : null; });
+function refocus(params) {
+  var f = App.refocus; if (!f || f.k !== Views.key(params) || now() - f.at > 8000) return;
+  var view = $("mt-view"); if (!view) return;
+  var el = null, a = f.anchor, shown = function (e) { return e.offsetParent !== null; };
+  /* the row it came from (a table row or a Today row that takes the keyboard), else the button itself */
+  if (a.row) { var kv = a.row.slice(4); el = Array.prototype.filter.call(view.querySelectorAll(a.row.indexOf("key:") === 0 ? '[data-key="' + CSS.escape(kv) + '"]' : 'tbody tr[data-ref="' + CSS.escape(kv) + '"], .mt-feed-row[data-ref="' + CSS.escape(kv) + '"]'), function (e) { return shown(e) && e.hasAttribute("tabindex"); })[0] || null; }
+  if (!el) { var bl = view.querySelectorAll('[data-open="' + CSS.escape(a.open) + '"]'); el = (a.nth >= 0 && bl[a.nth] && shown(bl[a.nth]) ? bl[a.nth] : null) || Array.prototype.filter.call(bl, shown)[0] || null; }
+  /* critic P6: a section drawn after the page (Who to call waits for the contacts) is looked for again, frame by frame,
+     for up to 2 s */
+  if (!el) { var n = (refocus.tries = (refocus.tries || 0) + 1); if (n <= 120) requestAnimationFrame(function () { if (App.refocus === f) refocus(params); }); return; }
+  refocus.tries = 0;
+  App.refocus = null;
+  App.refocused = {anchor: a, at: now()};
+  try { if (el.tagName === "TR" || el.classList.contains("mt-feed-row")) el.setAttribute("tabindex", "0"); el.focus({preventScroll: true}); } catch (e) {}
+}
 
 /* ============================================================================================ roving lists and tables */
 /* one tab stop per list: Tab enters at the current row, J/K or the arrows move, Enter opens. Never selected on load. */
@@ -527,7 +624,8 @@ function table(cols, rows, opt) {
   });
   tbl.appendChild(h("thead", null, thr)); tbl.appendChild(tb); wrap.appendChild(tbl);
   /* the keyboard handler goes on the tbody ONCE; a re-render (a sort click) only renumbers the rows (finding 8) */
-  var rv = opt.open ? roving(tb, "tr", {activeClass: "is-selected", open: function (tr) { opt.open(tr._row); }, keys: opt.keys ? function (e, tr) { return opt.keys(e, tr._row, tr); } : null}) : null;
+  /* O on a row opens its "Open in <tool>" button (the row's own keys first) */
+  var rv = opt.open ? roving(tb, "tr", {activeClass: "is-selected", open: function (tr) { if (!opt.linkable || opt.linkable(tr._row)) opt.open(tr._row); }, keys: function (e, tr) { return (opt.keys && opt.keys(e, tr._row, tr)) || openKey(e, tr); }}) : null;
   function render() {
     Array.prototype.forEach.call(thr.children, function (th) { if (th.dataset.key === state.key) th.setAttribute("aria-sort", state.dir === "asc" ? "ascending" : "descending"); else th.removeAttribute("aria-sort"); });
     var list = rows.slice();
@@ -540,13 +638,14 @@ function table(cols, rows, opt) {
     });
     clear(tb);
     list.forEach(function (r) {
-      var tr = h("tr", {class: opt.open ? "is-link" : null});
+      var lk = opt.open && (!opt.linkable || opt.linkable(r));
+      var tr = h("tr", {class: lk ? "is-link" : null});
       tr._row = r;
       cols.forEach(function (c2) {
         var v = c2.cell ? c2.cell(r) : r[c2.key];
         tr.appendChild(h("td", {class: [c2.num ? "is-num" : "", c2.tdCls || c2.cls || ""].join(" ").trim() || null}, (v == null || v === "") && !c2.blank ? none() : v));
       });
-      if (opt.open) tr.addEventListener("click", function (e) { if (e.target.closest("button, a[data-own], .mt-note-cell, input")) return; var a = e.target.closest("a"); if (a && !plainClick(e)) return; e.preventDefault(); opt.open(r, e); });
+      if (lk) tr.addEventListener("click", function (e) { if (e.target.closest("button, a[data-own], .mt-note-cell, input")) return; var a = e.target.closest("a"); if (a && !plainClick(e)) return; e.preventDefault(); opt.open(r, e); });
       if (opt.rowHook) opt.rowHook(tr, r);
       tb.appendChild(tr);
     });
@@ -611,7 +710,7 @@ var Search = {
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      if (Search.active >= 0 && rows[Search.active]) { rows[Search.active]._open(e); return; }
+      if (Search.active >= 0 && rows[Search.active]) { if (e.shiftKey && rows[Search.active]._tool) rows[Search.active]._tool(); else rows[Search.active]._open(e); return; }
       var v = Search.input.value.trim();
       if (v) { Recent.addSearch(v); Search.hide(); Search.input.blur(); go({v: "search", q: Search.res && Search.res.corrected && Search.res.q.trim() === v ? Search.res.corrected : v}); }
       return;
@@ -626,6 +725,29 @@ var Search = {
     }
     if (e.key.length === 1) Search.kbd = false;
   },
+  /* the tools a row is in, each named with its colour and icon; all five stay "All five tools" in plain words */
+  src: function (r) {
+    var s = h("span", {class: "mt-sp-src"});
+    var tl = (r.tools || []).filter(function (t) { return TOOL_NAME[t]; });
+    if (!tl.length || tl.length >= 5) { s.textContent = r.src || ""; return s; }
+    tl.forEach(function (t, k) { if (k) s.appendChild(document.createTextNode(", ")); s.appendChild(toolName(t, t === "topa" && tl.length > 2 ? "TOPA" : TOOL_NAME[t])); });
+    return s;
+  },
+  /* the results page's "In, open in" cell: the row's own tool first, then every other tool with this building or sale;
+     each name opens that tool's record (x.toolRefs from app.worker.js fmtHit), else it is plain text */
+  inOpen: function (x) {
+    var tl = (x.tools || []).filter(function (t) { return TOOL_NAME[t]; }), own = DRV.parseRef(x.ref);
+    if (own && tl.indexOf(own.tool) > 0) { tl.splice(tl.indexOf(own.tool), 1); tl.unshift(own.tool); }
+    if (!tl.length && own) tl = [own.tool];
+    var refs = x.toolRefs || {}, out = h("span", {class: "mt-in-open"});
+    tl.forEach(function (t, k) {
+      if (k) out.appendChild(document.createTextNode(", "));
+      var r = own && t === own.tool ? x.ref : refs[t];
+      var b = r ? toolBtn(r, {quiet: true, shortLabel: TOOL_NAME[t], what: x.title, addr: t === "loanid" ? (r === x.ref ? x.lidAddr : (x.toolAddr || {})[t]) : null}) : null;
+      out.appendChild(b || toolName(t));
+    });
+    return out;
+  },
   setActive: function (i) {
     Search.active = i;
     Search.rows.forEach(function (r, k) { var on = k === i; r.classList.toggle("is-active", on); r.setAttribute("aria-selected", on ? "true" : "false"); });
@@ -639,16 +761,20 @@ var Search = {
       h("span", null, h("kbd", {class: "mt-kbd", "aria-label": "Up"}, ico("arrow-up", 12)), h("kbd", {class: "mt-kbd", "aria-label": "Down"}, ico("arrow-down", 12)), " to move"),
       h("span", null, k("Enter"), " to open"),
       watch ? h("span", null, k("W"), " to watch") : null,
+      watch ? h("span", null, k("Shift Enter", "Shift Enter"), " in its tool") : null,
       h("span", null, k("Esc"), " to close"),
       end ? h("span", {class: "mt-sp-foot-end"}, end) : null);
   },
   row: function (r, q, i) {
-    var icon = {b: "building", o: "owner", p: "phone", l: "marketiq", s: r.tool === "mamfdeals" ? "mamfdeals" : r.tool === "topa" ? "topa" : "marketiq", f: "topa"}[r.kind] || "building";
+    var icon = {b: "building", o: "owner", p: "phone", l: "marketiq", s: "sale", f: "topa"}[r.kind] || "building";   /* a sale is one glyph, tinted by its tool (critic P11) */
     var el = h("div", {class: "mt-sp-row", role: "option", id: "mt-opt-" + i, "aria-selected": "false", dataset: {ref: r.ref}},
       ico(icon),
       h("span", {class: "mt-sp-main"}, h("span", {class: "mt-sp-title", title: r.title}, marked(r.title, q)), r.sub ? h("span", {class: "mt-sp-sub"}, marked(r.sub, q)) : null),
       h("span", {class: "mt-sp-units"}, r.unitsWord || ""),
-      h("span", {class: "mt-sp-src"}, r.src || ""));
+      Search.src(r));
+    /* "Open in <tool>": shows on the pointed or keyboard row (Shift+Enter there); opens the row's own record in its tool */
+    var ob = toolBtn(r.ref, {what: r.title, addr: r.lidAddr, cls: "mt-sp-open", before: function () { Recent.addSearch(Search.input.value); Search.hide(); Search.input.blur(); }});
+    if (ob) { ob.setAttribute("tabindex", "-1"); el.appendChild(ob); el._tool = function () { ob.click(); }; }
     var wref = r.watchRef || r.ref;
     var item = {ref: wref, label: r.watchLabel || r.title, kind: "building", addr: r.watchAddr || r.title};
     if (r.kind !== "o" && r.kind !== "p") {
@@ -669,7 +795,7 @@ var Search = {
       Search.hide(); Search.input.blur();
       App.openedFrom = {q: v, ref: r.ref};
       Search.input.value = ""; Search.q = ""; Search.res = null; var clr = $("mt-search-clear"); if (clr) clr.hidden = true;
-      go({v: "rec", r: r.ref});
+      go({v: "rec", r: r.ref, p: r.kind === "p" && r.pkey ? r.pkey : undefined});
     };
     el.addEventListener("click", function (e) { if (e.target.closest("button")) return; el._open(e); });
     return el;
@@ -698,7 +824,8 @@ var Search = {
     if (!r.groups.length && !r.loading) { Search.renderNone(r, null); return; }
     Search.rows = rows;
     clear(p).appendChild(scroll);
-    p.appendChild(Search.foot(true, !App.ready ? "Loading the index" : anyLoading ? "Still searching some tools" : "Searched all five tools"));
+    /* the footer names the keys; the end note only says something when not every tool has answered yet */
+    p.appendChild(Search.foot(true, !App.ready ? "Loading the index" : anyLoading ? "Still searching some tools" : null));
     if (Search.active >= rows.length) Search.active = -1;
     if (Search.active >= 0) Search.setActive(Search.active);
     App.lastRender = {q: r.q, at: perf(), rows: rows.length};
@@ -752,11 +879,13 @@ var Search = {
       vs.slice(0, 4).forEach(function (v) {
         var vd = etDateOfTs(v.at), dd = dayDiff(vd, etToday());
         var when = dd === 0 ? "Viewed today" : dd === 1 ? "Viewed yesterday" : "Viewed " + mdy(vd);
-        var row = h("div", {class: "mt-sp-row", role: "option"}, ico(v.kind === "owner" ? "owner" : "building"),
+        var row = h("div", {class: "mt-sp-row", role: "option", dataset: {ref: v.ref}}, ico(v.kind === "owner" ? "owner" : "building"),
           h("span", {class: "mt-sp-main"}, h("span", {class: "mt-sp-title"}, v.title || ""), v.sub ? h("span", {class: "mt-sp-sub"}, String(v.sub).replace(/ \d{5}(-\d{4})?$/, "")) : null),
           h("span", {class: "mt-sp-units"}, v.units != null ? units(v.units) : ""), h("span", {class: "mt-sp-src"}, when));
         row._open = function () { Search.hide(); Search.input.blur(); go({v: "rec", r: v.ref}); };
-        row.addEventListener("click", row._open);
+        var ob = toolBtn(v.ref, {what: v.title, cls: "mt-sp-open", before: function () { Search.hide(); Search.input.blur(); }});
+        if (ob) { ob.setAttribute("tabindex", "-1"); row.appendChild(ob); row._tool = (function (b) { return function () { b.click(); }; })(ob); }
+        row.addEventListener("click", function (e) { if (e.target.closest("button")) return; row._open(); });
         g2.appendChild(row);
       });
       scroll.appendChild(g2);
@@ -800,6 +929,7 @@ var Views = {
     }
     else { v.scrollTop = 0; App.wantScroll = null; }
     App.restoreNext = null;
+    if (App.refocus) requestAnimationFrame(function () { refocus(params); });
   },
   /* content that arrives after the page (live detail) may make room for the remembered scroll only then */
   reRestore: function (params) {
@@ -858,16 +988,18 @@ function skeleton(el, kind, title, params) {
     clear(el);
     if (kind === "rec") {
       var facts = h("div", {class: "mt-facts"});
-      /* the same .mt-facts row as the page, with the facts a LoanID building has, so nothing jumps when it fills */
-      ["Units", "LoanID priority", "Loan balance", "Maturity", "Owner", "Last sale"].forEach(function (l, i) { facts.appendChild(h("div", {class: "mt-fact"}, h("span", {class: "mt-fact-label"}, l), h("span", {class: "mt-skel mt-skel--value mt-skel--w" + [1, 2, 2, 2, 4, 2][i]}), h("span", {class: "mt-skel mt-skel--note"}))); });
-      var sec = function (name, from, n) {
-        var s = h("section", {class: "mt-section" + (name === "Who to call" ? " mt-section--first" : "")}, h("div", {class: "mt-section-head"}, h("h2", {class: "mt-section-title"}, name), h("div", {class: "mt-section-end"}, h("span", {class: "mt-prov"}, "Loading from " + from))));
+      /* the same .mt-facts row as the page, but no fact is named: a building has only the facts it has a value for, so
+         a named "Maturity" here would vanish when the page fills (critic C3). Labels and values are both placeholders. */
+      [1, 2, 2, 4, 2].forEach(function (w) { facts.appendChild(h("div", {class: "mt-fact"}, h("span", {class: "mt-skel mt-skel--label"}), h("span", {class: "mt-skel mt-skel--value mt-skel--w" + w}), h("span", {class: "mt-skel mt-skel--note"}))); });
+      /* the three sections every building page has, with the page's own ids, so their bands are already in colour */
+      var sec = function (id, name, from, n, tool) {
+        var s = h("section", {class: "mt-section" + (id === "sec-call" ? " mt-section--first" : ""), id: id, dataset: {tool: tool || null}}, h("div", {class: "mt-section-head"}, h("h2", {class: "mt-section-title"}, name), h("div", {class: "mt-section-end"}, h("span", {class: "mt-prov"}, "Loading from " + from))));
         for (var i = 0; i < n; i++) s.appendChild(h("div", {class: "mt-skel-row"}, h("span", {class: "mt-skel", style: "width:140px"}), h("span", {class: "mt-skel", style: "width:" + (160 + i * 20) + "px"})));
         return s;
       };
       el.appendChild(h("div", {class: "mt-record", "aria-busy": "true"},
         h("header", {class: "mt-rec-head"}, h("div", {class: "mt-rec-head-main"}, params ? backLink(params) : h("span", {class: "mt-back"}, ico("arrow-left", 14), "Back"), title ? h("h1", {class: "mt-h1"}, title) : h("span", {class: "mt-skel mt-skel--title"}), h("p", {class: "mt-rec-also"}, h("span", {class: "mt-skel mt-skel--line"})))),
-        facts, sec("Who to call", "the five tools", 3), sec("Loan and priority", "LoanID", 3), sec("Owner", "Owner 360", 2)));
+        facts, sec("sec-call", "Who to call", "the five tools", 3), sec("sec-loan", "Loan and priority", "LoanID", 3, "loanid"), sec("sec-owner", "Owner", "Owner 360", 2, "owner360")));
     } else {
       var p = h("div", {class: "mt-page", "aria-busy": "true"}, h("div", {class: "mt-page-head"}, h("div", {class: "mt-page-head-main"}, h("h1", {class: "mt-h1"}, title || ""), h("span", {class: "mt-skel", style: "width:280px;margin-top:10px"}))));
       for (var g = 0; g < 3; g++) { p.appendChild(h("div", {class: "mt-skel-row"}, h("span", {class: "mt-skel", style: "width:220px"}))); for (var r = 0; r < 4; r++) p.appendChild(h("div", {class: "mt-skel-row"}, h("span", {class: "mt-skel", style: "width:200px"}), h("span", {class: "mt-skel", style: "width:260px"}), h("span", {class: "mt-skel", style: "width:90px"}))); }
@@ -936,7 +1068,7 @@ var Today = {
       var expanded = Today.open[g.kind] !== false;
       var tog = h("button", {class: "mt-feed-toggle", type: "button", "aria-expanded": expanded ? "true" : "false"}, ico("chev-down"), g.title, " ", h("span", {class: "mt-feed-n"}, int(items.length)));
       tog.addEventListener("click", function () { Today.open[g.kind] = !expanded; Today.render(); });
-      var sec = h("section", {class: "mt-feed-group", dataset: {kind: g.kind}}, h("div", {class: "mt-feed-head"}, tog, h("span", {class: "mt-feed-prov" + (g.prov.stale || g.prov.behind ? " mt-prov is-stale" : ""), title: TOOL_NAME[g.prov.tool] + " is usually updated within " + g.prov.cadence + " days"}, g.prov.text)));
+      var sec = h("section", {class: "mt-feed-group", dataset: {kind: g.kind, tool: TOOL_NAME[g.prov.tool] ? g.prov.tool : null}}, h("div", {class: "mt-feed-head"}, tog, h("span", {class: "mt-feed-prov" + (g.prov.stale || g.prov.behind ? " mt-prov is-stale" : ""), title: TOOL_NAME[g.prov.tool] + " is usually updated within " + g.prov.cadence + " days"}, g.prov.text)));
       if (expanded) {
         var list = h("div", {class: "mt-feed", role: "list", "aria-label": g.title});
         var lim = Today.showAll[g.kind] ? items.length : 12;
@@ -972,30 +1104,49 @@ var Today = {
         watched ? h("span", {class: "mt-tag mt-tag--watch", title: "You watch this building"}, ico("star-on"), "Watching") : null),
       h("span", {class: "mt-feed-what", title: [it.what, it.faint].filter(Boolean).join(", ")}, it.what || "", it.faint ? h("span", {class: "mt-faint"}, it.faint) : null),
       h("span", {class: "mt-feed-fig", title: it.figNote || null}, it.figK ? h("span", {class: "mt-feed-k"}, it.figK) : null, it.fig || (it.figNone ? none(it.figNone) : ""), it.figNote ? h("span", {class: "mt-feed-shared"}, " shared") : null),
-      h("span", {class: "mt-feed-when"}, it.when || ""),
+      h("span", {class: "mt-feed-when" + (it.kind === "lid_maturity" && it.dueDays != null ? (it.dueDays < 0 ? " mt-matured" : it.dueDays <= 90 ? " mt-due-soon" : "") : "")}, it.when || ""),   /* critic P3: a matured loan is never quieter than one due soon */
+      Today.openBtn(it) || h("span", {class: "mt-open-slot", "aria-hidden": "true"}),
       it.call ? Call.iconBtn(it.open, it.addr || "this building", it.call) : h("span", {class: "mt-call-slot", "aria-hidden": "true"}));
     var menu = h("button", {class: "mt-row-menu", type: "button", tabindex: "-1", "aria-label": "Actions for " + (it.addr || "this row"), "aria-haspopup": "menu"}, ico("more", 16));
     r.appendChild(menu);
     r._it = it;
     r._open = function () { Seen.set([it.key], true); go({v: "rec", r: it.open}); };
     r.addEventListener("click", function (e) {
-      if (e.target.closest(".mt-row-menu, .mt-call-btn")) return;
+      if (e.target.closest(".mt-row-menu, .mt-call-btn, .mt-btn--tool")) return;
       if (e.target.closest("a") && !plainClick(e)) return;
       e.preventDefault(); r._open();
     });
     menu.addEventListener("click", function (e) {
       e.stopPropagation();
       var w = Watch.any(it.watchRefs);
-      var pr = DRV.parseRef(it.open);
+      var own = DRV.parseRef(it.ref), pr = DRV.parseRef(it.open);
+      var toTool = function (ref, lead) { var p = DRV.parseRef(ref); return p && toolMode(p.tool) !== "off" ? {label: (lead || "Open in ") + TOOL_NAME[p.tool], icon: p.tool, run: function () { Seen.set([it.key], true); openInTool(ref, {addr: (it.lidAddr || {})[ref], fromLabel: "Today", anchor: {open: ref, row: "key:" + it.key}, search: it.full || it.addr}); }} : null; };
       Menu.open(menu, [
         {label: "Open", icon: "building", run: r._open},
-        pr ? {label: "Open in " + TOOL_NAME[pr.tool], icon: pr.tool, run: function () { Seen.set([it.key], true); openInTool(it.open, {fromLabel: null}); }} : null,
+        own ? toTool(it.ref, Today.lead(it)) : null,
+        /* the row opens the building's LoanID page; the LoanID parcel itself, when that is another tool than the item's */
+        pr && own && pr.tool !== own.tool ? toTool(it.open, pr.tool === "loanid" ? "Open property in " : null) : null,
+        /* an owner event: the owner too, in Owner 360 and on the Terminal's owner page (links.md 3) */
+        it.ownerRef ? toTool(it.ownerRef, "Open owner in ") : null,
+        it.ownerRef ? {label: "Open the owner’s page", icon: "owner", run: function () { Seen.set([it.key], true); go({v: "rec", r: it.ownerRef}); }} : null,
         "-",
         {label: Seen.is(it.key) ? "Mark as not seen" : "Mark as seen", icon: "check", key: "E", run: function () { Seen.set([it.key], !Seen.is(it.key)); Today.render(); }},
         {label: w ? "Stop watching" : "Watch this building", icon: w ? "star-on" : "star", key: "W", run: function () { Today.toggleWatch(it); }}
       ].filter(Boolean));
     });
     return r;
+  },
+  /* the row's own record in its tool, worded for what the tool can show (links.md 3): a DC recorder filing is listed in
+     LoanID's property panel, an owner event's building is an Owner 360 property */
+  lead: function (it) {
+    if (it.kind === "lid_recorder") return "Open property in ";
+    if (it.kind === "o360_event" && /^o360p:/.test(it.ref)) return "Open building in ";
+    return "Open in ";
+  },
+  openBtn: function (it) {
+    var b = toolBtn(it.ref, {lead: Today.lead(it), what: (it.addr || "") + ", " + (it.what || ""), addr: (it.lidAddr || {})[it.ref], from: "Today", search: it.full || it.addr, cls: "mt-feed-open"});
+    if (b) { b.setAttribute("tabindex", "-1"); b.addEventListener("click", function () { Seen.set([it.key], true); }, true); }
+    return b;
   },
   toggleWatch: function (it) {
     var w = it.watchRefs.filter(function (x) { return Watch.has(x); });
@@ -1010,7 +1161,7 @@ var Today = {
     }
     if ((e.key === "w" || e.key === "W") && !e.ctrlKey && !e.metaKey && !e.altKey) { Today.toggleWatch(it); return true; }
     if ((e.key === "c" || e.key === "C") && !e.ctrlKey && !e.metaKey && !e.altKey) { var cb = r.querySelector(".mt-call-btn"); if (cb) { cb._kbd = true; Call.openPop(cb, cb.dataset.ref, it.addr || "this building"); } return true; }
-    return false;
+    return openKey(e, r);
   },
   edge: function (dir, r) {
     var lists = Array.prototype.slice.call(Today.el.querySelectorAll(".mt-feed")), l = r.closest(".mt-feed"), i = lists.indexOf(l);
@@ -1098,8 +1249,11 @@ var SearchPage = {
         {key: "title", label: g.key === "o" ? "Owner" : g.key === "p" ? "Person" : g.key === "s" ? "Sale" : g.key === "f" ? "Filing" : g.key === "l" ? "Listing" : "Building", sort: function (x) { return x.title; }, cell: function (x) { return h("span", null, h("a", {href: href({v: "rec", r: x.ref}), tabindex: "-1"}, marked(x.title, qw))); }},
         {key: "sub", label: "Details", sort: function (x) { return x.sub; }, cell: function (x) { return x.sub ? h("span", {class: "mt-trunc", title: x.sub}, marked(x.sub, qw)) : null; }},
         {key: "units", label: "Units", num: true, sort: function (x) { return x.units; }, cell: function (x) { return x.units != null ? int(x.units) : null; }},
-        {key: "src", label: "In", sort: function (x) { return x.src; }, cell: function (x) { return x.src; }}
-      ], g.rows, {open: function (x) { go({v: "rec", r: x.ref}); }, label: g.label, cls: "mt-table--results"});
+        /* critic P4: one column. Each tool that has the row is named once, and its name opens that tool's own record
+           (the row's own tool first, so O opens it); a tool whose record the index does not name stays plain text */
+        {key: "src", label: "In, open in", cls: "mt-col-in", sort: function (x) { return x.src; }, cell: function (x) { return Search.inOpen(x); }}
+      ], g.rows, {open: function (x) { go({v: "rec", r: x.ref, p: x.kind === "p" && x.pkey ? x.pkey : undefined}); }, label: g.label, cls: "mt-table--results",
+        rowHook: function (tr, x) { tr.dataset.ref = x.ref; }});
       page.appendChild(t);
       if (!p.t && g.total > g.rows.length) page.appendChild(link({v: "search", q: q, t: g.key}, "Show all " + int(g.total) + " " + g.label.toLowerCase(), "mt-results-more"));
     });
@@ -1120,11 +1274,54 @@ var Detail = {
       .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
       .then(function (j) {
         App.stats.detail.push({ms: Math.round(perf() - t0), n: fresh.length, ok: true});
-        (j.items || []).forEach(function (it) { if (it && it.ref) Detail.cache.set(it.ref, {at: now(), v: it}); });
+        (Array.isArray(j && j.items) ? j.items : []).forEach(function (it) { it = Detail.norm(it); if (it && it.ref) Detail.cache.set(it.ref, {at: now(), v: it}); });
         return Detail.pick(refs);
       }).catch(function (e) { App.stats.detail.push({ms: Math.round(perf() - t0), n: fresh.length, ok: false}); return {failed: true, error: String(e && e.message || e)}; });
   },
-  pick: function (refs) { var o = {}; refs.forEach(function (r) { var c = Detail.cache.get(r); if (c) o[r] = c.v; }); return o; }
+  pick: function (refs) { var o = {}; refs.forEach(function (r) { var c = Detail.cache.get(r); if (c) o[r] = c.v; }); return o; },
+  /* every value of a live answer is type-checked once, here, before anything reads it (second browser review N7): text
+     fields are strings (a number becomes its digits), anything else of the wrong shape is dropped, lists hold only
+     what they should; a note that is not an object is dropped. Nothing of the answer reaches the page unchecked. */
+  norm: function (it) {
+    if (!it || typeof it !== "object" || Array.isArray(it) || typeof it.ref !== "string") return null;
+    var isObj = function (v) { return !!v && typeof v === "object" && !Array.isArray(v); };
+    var s = function (v) { return typeof v === "string" ? v : typeof v === "number" && isFinite(v) ? String(v) : null; };
+    var num = function (v) { return typeof v === "number" && isFinite(v) ? v : null; };
+    var list = function (v) { return (Array.isArray(v) ? v : v == null ? [] : [v]).map(s).filter(function (x) { return x != null && x !== ""; }); };
+    var objs = function (v, f) { return (Array.isArray(v) ? v : []).filter(isObj).map(f); };
+    /* one level of plain values (strings, numbers, booleans); lists of text */
+    var flat = function (o) {
+      if (!isObj(o)) return undefined;
+      var out = {};
+      Object.keys(o).forEach(function (k) { var v = o[k]; if (typeof v === "string" || typeof v === "boolean" || v === null) out[k] = v; else if (typeof v === "number" && isFinite(v)) out[k] = v; else if (Array.isArray(v)) out[k] = list(v); });
+      return out;
+    };
+    var who = function (c) { return c ? {company: s(c.company), contact: s(c.contact), phone: list(c.phone), email: list(c.email), website: s(c.website)} : undefined; };
+    var out = {ref: it.ref, ok: it.ok === true, tool: s(it.tool), as_of: s(it.as_of), match: s(it.match), error: s(it.error)};
+    if (!out.ok) return out;
+    var d = isObj(it.data) ? it.data : {}, x = {};
+    Object.keys(d).forEach(function (k) { var v = d[k]; if (typeof v === "string" || typeof v === "boolean" || v === null || (typeof v === "number" && isFinite(v))) x[k] = v; });
+    ["trepp_loan", "last_sale", "assessed_value", "property_record", "headquarters", "closed", "loan_maturity", "sources"].forEach(function (k) { if (isObj(d[k])) x[k] = flat(d[k]); });
+    if (isObj(d.score)) { x.score = flat(d.score); x.score.reasons = list(d.score.reasons); }
+    if (isObj(d.recorded_mortgages)) x.recorded_mortgages = {latest: flat(d.recorded_mortgages.latest), earlier: flat(d.recorded_mortgages.earlier), why: s(d.recorded_mortgages.why)};
+    if (isObj(d.deed_owner)) x.deed_owner = {name: s(d.deed_owner.name), mailing_address: s(d.deed_owner.mailing_address)};
+    if (d.reonomy_contacts != null) x.reonomy_contacts = objs(d.reonomy_contacts, function (c) { return {name: s(c.name), company: s(c.company), title: s(c.title), phone: list(c.phone), email: list(c.email)}; });
+    if (isObj(d.salesforce)) x.salesforce = {ownership_entity: s(d.salesforce.ownership_entity), contacts: objs(d.salesforce.contacts, function (c) { return {name: s(c.name), phones: list(c.phones), emails: list(c.emails)}; })};
+    if (d.yardi != null) x.yardi = objs(d.yardi, function (y) { return {name: s(y.name), property_phone: list(y.property_phone), owner: isObj(y.owner) ? who(y.owner) : undefined, manager: isObj(y.manager) ? who(y.manager) : undefined, special_servicer: s(y.special_servicer)}; });
+    if (d.recorder_filings != null) x.recorder_filings = objs(d.recorder_filings, function (f) { return {substitute_trustees: list(f.substitute_trustees)}; });
+    if (d.contacts != null) x.contacts = objs(d.contacts, function (c) { return {name: s(c.name), title: s(c.title), company: s(c.company), phones: list(c.phones), emails: list(c.emails), sources: list(c.sources)}; });
+    ["office_phones", "emails", "mailing_addresses", "markets"].forEach(function (k) { if (d[k] != null) x[k] = list(d[k]); });
+    if (d.entity_names != null) x.entity_names = objs(d.entity_names, function (e) { return {name: s(e.name)}; }).filter(function (e) { return e.name; });
+    if ("outreach" in d) {
+      var o = d.outreach;
+      /* null = Owner 360's log could not be read (CONTRACT.md); a log of the wrong shape is treated the same way */
+      x.outreach = !isObj(o) ? null : {status: s(o.status), status_set_by: s(o.status_set_by), assigned_to: s(o.assigned_to), assigned_to_me: o.assigned_to_me === true,
+        next_step: s(o.next_step), next_step_date: s(o.next_step_date), note_count: num(o.note_count),
+        notes: objs(o.notes, function (n) { return {text: s(n.text), by: s(n.by), at: s(n.at), mine: n.mine === true}; })};
+    }
+    out.data = x;
+    return out;
+  }
 };
 App.detail = Detail;
 
@@ -1159,23 +1356,46 @@ var Call = {
     if (!href) return h("span", {class: "mt-call-line"}, h("span", {class: "mt-call-bad", title: "Not a valid email address, so it is not a link"}, e.addr || ""));
     return h("span", {class: "mt-call-line"}, h("a", {class: "mt-mail", href: href, title: e.addr}, e.addr), Call.copyBtn(e.addr, e.addr));
   },
-  /* one source per line: "LoanID, Reonomy" then its date */
+  /* one source per line, on ONE line (critic C1): the tool's name, which opens the record the contact is from in that
+     tool (links.md 7), and the source inside it ("LoanID, Reonomy"); the date is the line's title */
   from: function (r) {
     return r.sources.map(function (s) {
-      return h("span", {class: "mt-call-src", dataset: {tool: s.tool}, title: s.whenTitle || null}, TOOL_NAME[s.tool] || s.tool, s.sub ? ", " + s.sub : "", s.whenTxt ? h("span", {class: "mt-faint"}, " " + s.whenTxt) : null);
+      var name = toolBtn(s.ref, {quiet: true, what: "the record " + r.display + " is listed on", addr: Call.addr && Call.addr[s.ref], title: "Open in " + (TOOL_NAME[s.tool] || s.tool) + ": the record this contact is from" + (s.whenTitle ? ". " + s.whenTitle : "")}) || toolName(s.tool);
+      return h("span", {class: "mt-call-src", dataset: {tool: s.tool}, title: [TOOL_NAME[s.tool] || s.tool, s.sub].filter(Boolean).join(", ") + (s.whenTitle ? ". " + s.whenTitle : "")}, name, s.sub ? ", " + s.sub : "");
     });
+  },
+  /* mailing addresses: the first, the rest behind "N more" (critic C2) */
+  addrs: function (who, list) {
+    var line = function (a) { return h("span", {class: "mt-cell-sub mt-call-line"}, h("span", {class: "mt-call-addr"}, a), Call.copyBtn(a, "the mailing address")); };
+    if (!list.length) return;
+    who.appendChild(line(list[0]));
+    if (list.length < 2) return;
+    var more = h("button", {class: "mt-btn mt-btn--link mt-call-addr-more", type: "button", "aria-expanded": "false"}, int(list.length - 1) + (list.length === 2 ? " more address" : " more addresses"));
+    more.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var wrap = more.parentNode, first = null;
+      list.slice(1).forEach(function (a) { var l = line(a); if (!first) first = l; who.insertBefore(l, wrap); });
+      wrap.remove();
+      var f = first && first.querySelector(".mt-copy"); if (f) f.focus();
+    });
+    who.appendChild(h("span", {class: "mt-cell-sub"}, more));
   },
   row: function (r) {
     var who = h("td", {class: "mt-call-who"}, h("span", {class: "mt-call-name"}, r.display));
     r.companies.forEach(function (c) { who.appendChild(h("span", {class: "mt-cell-sub"}, c)); });
     if (r.otherNames.length) who.appendChild(h("span", {class: "mt-cell-sub"}, "Also listed as " + r.otherNames.join(", ")));
-    r.addresses.forEach(function (a) { who.appendChild(h("span", {class: "mt-cell-sub mt-call-line"}, h("span", {class: "mt-call-addr"}, a), Call.copyBtn(a, "the mailing address"))); });
+    Call.addrs(who, r.addresses);
     r.websites.forEach(function (w) { var href = NM.safeHref(w.href); who.appendChild(h("span", {class: "mt-cell-sub"}, href ? h("a", {href: href, target: "_blank", rel: "noopener noreferrer", class: "mt-link-quiet"}, w.text) : w.text)); });
     r.texts.forEach(function (t) { who.appendChild(h("span", {class: "mt-cell-sub mt-call-text"}, t)); });
-    var roles = (r.titles.length ? r.titles : []).concat(r.roles.filter(function (x) { return r.titles.indexOf(x) < 0; }));
-    var tr = h("tr", {dataset: {g: r.g}},
+    /* critic B11: titles first, then roles; each once (case ignored); the generic "Contact" only when nothing else says
+       who they are; two at most, the rest behind "+N" (the full list is its title) */
+    var roles = [];
+    r.titles.concat(r.roles).forEach(function (x) { if (x && !roles.some(function (y) { return y.toLowerCase() === String(x).toLowerCase(); })) roles.push(String(x)); });
+    if (roles.length > 1) roles = roles.filter(function (x) { return !/^contact$/i.test(x); });
+    var shownR = roles.slice(0, 2), moreR = roles.slice(2);
+    var tr = h("tr", {class: r.pointed ? "is-pointed" : null, dataset: {g: r.g, cards: (r.cards || []).join(" ") || null}},
       who,
-      h("td", {class: "mt-call-role"}, roles.map(function (x, i) { return h("span", {class: i ? "mt-cell-sub" : null}, x); })),
+      h("td", {class: "mt-call-role"}, shownR.map(function (x, i) { return h("span", {class: i ? "mt-cell-sub" : null}, x); }), moreR.length ? h("span", {class: "mt-cell-sub mt-faint", title: moreR.join(", ")}, "+" + moreR.length + " more") : null),
       h("td", {class: "mt-call-ph"}, r.phones.length ? r.phones.map(Call.phone) : none()),
       h("td", {class: "mt-call-em"}, r.emails.length ? r.emails.map(Call.email) : none()),
       h("td", {class: "mt-call-from"}, Call.from(r)));
@@ -1185,7 +1405,7 @@ var Call = {
     var tb = h("tbody"), open = Call.open[key] || {};
     model.groups.forEach(function (g) {
       tb.appendChild(h("tr", {class: "mt-call-group", dataset: {g: g.key}}, h("th", {colspan: "5", scope: "colgroup"}, g.label, h("span", {class: "mt-section-n"}, int(g.rows.length)))));
-      var lim = open[g.key] ? g.rows.length : Call.LIMIT;
+      var lim = open[g.key] || g.rows.some(function (r) { return r.pointed; }) ? g.rows.length : Call.LIMIT;
       g.rows.slice(0, lim).forEach(function (r) { tb.appendChild(Call.row(r)); });
       if (g.rows.length > lim) {
         var more = h("button", {class: "mt-btn mt-btn--link", type: "button"}, "Show " + int(g.rows.length - lim) + " more");
@@ -1204,9 +1424,9 @@ var Call = {
     if (!owners.length) { box.appendChild(h("p", {class: "mt-call-out-none"}, "Not grouped in Owner 360, so there is no outreach log for this owner.")); return box; }
     owners.slice(0, 3).forEach(function (o) {
       var it = det && det[o.ref], ob = it && it.ok && it.data ? it.data.outreach : undefined;
-      var add = h("button", {class: "mt-btn mt-btn--sm", type: "button"}, ico("note"), "Add a note in Owner 360");
-      add.addEventListener("click", function () { openInTool(o.ref, {fromLabel: fromLabel}); });
-      var head = h("div", {class: "mt-outreach-head"}, h("span", {class: "mt-subhead"}, owners.length > 1 ? "Outreach in Owner 360, " + o.name : "Outreach in Owner 360"), add);
+      /* opens the owner in Owner 360 with the cursor in its team-note box (drivers.js owner360.after, focus "notes") */
+      var addNote = toolBtn(o.ref, {lead: "Add a note in ", what: o.name, from: fromLabel, focus: "notes"});
+      var head = h("div", {class: "mt-outreach-head"}, h("span", {class: "mt-subhead"}, owners.length > 1 ? "Outreach in Owner 360, " + o.name : "Outreach in Owner 360"), addNote);
       box.appendChild(head);
       var dl;
       if (det && det.failed) { box.appendChild(h("p", {class: "mt-error"}, ico("alert", 16), h("span", null, "The outreach log couldn’t load. The contacts below are from the index."))); return; }
@@ -1220,7 +1440,7 @@ var Call = {
       dl = Rec.dl([
         {k: "o-status", label: "Status", value: st ? [st, ob.status_set_by ? h("span", {class: "mt-faint"}, ", set by " + ob.status_set_by) : null] : "None recorded"},
         {k: "o-assigned", label: "Assigned to", value: ob.assigned_to_me ? "You" : ob.assigned_to || "No one"},
-        {k: "o-next", label: "Next step", value: ob.next_step || ob.next_step_date ? [ob.next_step_date ? (mdy(ob.next_step_date) || ob.next_step_date) + (ob.next_step ? ": " : "") : "", ob.next_step || ""].join("") : "None set"},
+        {k: "o-next", label: "Next step", value: ob.next_step || mdy(ob.next_step_date) ? [mdy(ob.next_step_date) ? mdy(ob.next_step_date) + (ob.next_step ? ": " : "") : "", ob.next_step || ""].join("") : "None set"},
         {k: "o-notes", label: "Team notes", num: true, value: int(ob.note_count != null ? ob.note_count : (ob.notes || []).length)}
       ]);
       dl.classList.add("mt-dl--outreach");
@@ -1249,6 +1469,7 @@ var Call = {
   },
   /* the whole section; `ctx` = {kind: "building"|"owner", title, ownerRef, lidRef, addr} */
   section: function (model, det, ctx) {
+    Call.addr = ctx.lidAddr || null;
     var s = h("section", {class: "mt-section mt-section--first mt-call", id: "sec-call", "aria-labelledby": "sec-call-t"});
     var n = model && model.n || 0;
     var end = h("div", {class: "mt-section-end"}, model && model.groups && model.n ? h("span", {class: "mt-prov", title: "Each row names the tool it came from and that tool's date. Phones and emails are as each tool holds them."}, Call.provText(model)) : null);
@@ -1257,8 +1478,8 @@ var Call = {
     if (!n) {
       var acts = h("div", {class: "mt-empty-acts"});
       if (ctx.kind !== "owner" && model.owners && model.owners[0]) acts.appendChild(link({v: "rec", r: model.owners[0].ref}, "Open the owner’s page", "mt-btn mt-btn--sm"));
-      if (ctx.kind === "owner") { var o3 = h("button", {class: "mt-btn mt-btn--sm", type: "button"}, "Open in Owner 360"); o3.addEventListener("click", function () { openInTool(ctx.ownerRef, {fromLabel: ctx.title}); }); acts.appendChild(o3); }
-      if (model.lid) { var lb = h("button", {class: "mt-btn mt-btn--sm", type: "button"}, "Open in LoanID"); lb.addEventListener("click", function () { openInTool(model.lid, {addr: ctx.addr, fromLabel: ctx.title}); }); acts.appendChild(lb); }
+      if (ctx.kind === "owner") add(acts, toolBtn(ctx.ownerRef, {lead: "Open owner in ", from: ctx.title}));
+      if (model.lid) add(acts, toolBtn(model.lid, {addr: ctx.addr, from: ctx.title, lead: "Open property in "}));
       s.appendChild(h("div", {class: "mt-empty mt-call-empty"}, h("p", null, h("strong", null, "No contact on file in any tool."), " Checked LoanID, Owner 360, TOPA Tracker, MarketIQ and MAMF Deals."), acts.childNodes.length ? acts : null));
       return s;
     }
@@ -1270,11 +1491,18 @@ var Call = {
   refresh: function (model, det, ctx) {
     var cur = $("sec-call"); if (!cur) return Promise.resolve();
     var items = det && !det.failed ? Object.keys(det).map(function (k) { return det[k]; }).filter(function (x) { return x && x.ok; }) : [];
-    return (items.length ? W.call("contacts", {ref: model.ref, detail: items}) : Promise.resolve(model)).then(function (m2) {
+    return (items.length ? W.call("contacts", {ref: model.ref, detail: items, point: ctx.point || null}) : Promise.resolve(model)).then(function (m2) {
       if (!m2 || !m2.ok) m2 = model;
       var now2 = $("sec-call"); if (!now2 || !now2.isConnected) return;
+      var hadFocus = now2.contains(document.activeElement);
+      /* the control that had the focus (a tool name, "Add a note") has it again in the new section (critic P6) */
+      var fo = hadFocus ? document.activeElement : null, foKey = fo && fo.dataset && fo.dataset.open ? fo.dataset.open : null;
+      var foNth = foKey ? Array.prototype.indexOf.call(now2.querySelectorAll('[data-open="' + CSS.escape(foKey) + '"]'), fo) : -1;
       var ns = Call.section(m2, det || {}, ctx);
       now2.replaceWith(ns);
+      if (foKey) { var fl = ns.querySelectorAll('[data-open="' + CSS.escape(foKey) + '"]'), fe = fl[foNth] || fl[0]; if (fe) try { fe.focus({preventScroll: true}); } catch (e) {} }
+      /* the live contacts can bring the person in (or rebuild the row): point at them once, or keep the focus there */
+      if (ctx.point && Rec.params && Rec.params.p === ctx.point && (!Rec.pointDone || hadFocus)) Rec.pointDone = Rec.point(!Rec.pointDone) || Rec.pointDone;
       Call.last = m2;
       var navN = document.querySelector('.mt-rec-nav a[href="#sec-call"] .mt-rec-nav-n'); if (navN) navN.textContent = int(m2.n || 0);
     });
@@ -1314,42 +1542,104 @@ var Call = {
         var tb = h("tbody");
         rows.slice(0, 6).forEach(function (x) {
           var r = x.r;
+          /* critic B12: each person says which group they are in ("Owner's contact"), so another LLC's name reads right */
+          var role = r.titles.concat(r.roles).filter(function (y) { return !/^contact$/i.test(y); })[0];
           tb.appendChild(h("tr", {dataset: {g: x.g.key}},
-            h("td", null, h("span", {class: "mt-call-name"}, r.display), h("span", {class: "mt-cell-sub"}, [r.titles[0] || r.roles[0], r.companies[0]].filter(Boolean).join(", "))),
+            h("td", null, h("span", {class: "mt-call-name"}, r.display), h("span", {class: "mt-cell-sub"}, [x.g.label, role, r.companies[0]].filter(Boolean).filter(function (y, i, a) { return a.findIndex(function (z) { return z.toLowerCase() === y.toLowerCase(); }) === i; }).join(", "))),
             h("td", null, r.phones.filter(function (p) { return p.ok; }).slice(0, 2).map(Call.phone)),
             h("td", null, r.emails.filter(function (e) { return e.ok; }).slice(0, 1).map(Call.email))));
         });
         pop.appendChild(h("table", {class: "mt-pop-call"}, tb));
       }
+      /* critic B12: one line for Owner 360's outreach on the owner, so nobody calls twice (live; one /terminal/detail call) */
+      var own = m && m.owners && m.owners[0];
+      if (own && rows.length) {
+        var ol = h("p", {class: "mt-faint mt-pop-outreach"}, "Owner 360: loading the outreach log");
+        pop.insertBefore(ol, pop.children[1] || null);
+        Detail.get([own.ref]).then(function (d) {
+          if (Call.pop !== pop) return;
+          var it = d && !d.failed ? d[own.ref] : null, o = it && it.ok && it.data ? it.data.outreach : undefined;
+          ol.textContent = d && d.failed ? "Owner 360: the outreach log couldn’t load" : o === null ? "Owner 360: the outreach log couldn’t be read" : "Owner 360: " + outreachText(o).replace(/^No outreach recorded$/, "no outreach recorded yet");
+          place();
+        });
+      }
       var all = m && m.n ? link({v: "rec", r: ref}, rows.length > 6 || m.n > rows.length ? "See all " + int(m.n) + " on the building page" : "Open the building page", "mt-pop-foot") : null;
-      if (all) { all.addEventListener("click", function () { Call.closePop(); }); pop.appendChild(all); }
+      if (all) all.addEventListener("click", function () { Call.closePop(); });
+      /* the building's LoanID property, inside the Terminal (links.md 7) */
+      var lb = m && m.lid ? toolBtn(m.lid, {lead: "Open property in ", what: label, before: function () { Call.closePop(); }}) : null;
+      if (all || lb) pop.appendChild(h("div", {class: "mt-pop-acts"}, all, lb));
       place();
       if (btn._kbd) { var f = pop.querySelector("a, button"); if (f) f.focus(); else pop.focus(); } else pop.focus({preventScroll: true});
       btn._kbd = false;
     });
   },
-  /* the watchlist's call list (CSV): one line per person you can call or write to, per building */
-  exportCsv: function (rows) {
-    var items = rows.map(function (r) { return {ref: r.open || r.ref, title: r.title || dispAddr(r.label) || "", owner: r.owner || "", mat: r.mat ? mdy(r.mat) : ""}; });
-    return W.call("callList", {items: items}).then(function (res) {
-      var esc = csvCell;
-      var lines = [["Name", "Company", "Role", "Phone", "Email", "Building", "Owner", "Loan maturity", "From"].join(",")];
-      (res.rows || []).forEach(function (x) { lines.push([x.name, x.company, x.role, x.phones.join("; "), x.emails.join("; "), x.building, x.owner, x.mat, x.from].map(esc).join(",")); });
-      var blob = new Blob([lines.join("\r\n")], {type: "text/csv"});
-      var a = h("a", {href: URL.createObjectURL(blob), download: "call-list-" + etToday() + ".csv"});
-      document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-      var n = (res.rows || []).length;
-      toast(n ? "Exported " + int(n) + (n === 1 ? " contact" : " contacts") + " for " + int(rows.length) + (rows.length === 1 ? " building." : " buildings.") : "None of these buildings has a phone or email on file.");
-      App.lastCallCsv = {rows: n};
-      return n;
+  /* the watchlist's call list (CSV, critic A2): ONE line per person with every building of the list they are on, the
+     role group, mailing address, the buildings' LoanID priority, units and next maturity, and Owner 360's outreach status
+     and last note (live, so the team does not call twice). People of past sales are left out unless asked for. */
+  CSV_HEAD: ["Name", "Company", "Role", "Group", "Phone", "Email", "Mailing address", "Buildings", "Building count", "Owner", "Units", "LoanID priority", "Next loan maturity", "Outreach status", "Last note", "From"],
+  exportCsv: function (rows, opt) {
+    opt = opt || {};
+    var items = rows.map(function (r) { return {ref: r.open || r.ref, title: r.title || dispAddr(r.label) || "", owner: r.owner || "", mat: r.mat || null, score: r.score != null ? r.score : null, units: r.units != null ? r.units : null}; });
+    return W.call("callList", {items: items, parties: !!opt.parties}).then(function (res) {
+      var people = res.rows || [], orefs = [];
+      people.forEach(function (p) { (p.ownerRefs || []).forEach(function (o) { if (orefs.indexOf(o) < 0) orefs.push(o); }); });
+      orefs = orefs.slice(0, 30);   /* at most three /terminal/detail calls of ten owners */
+      var chunks = []; for (var i = 0; i < orefs.length; i += 10) chunks.push(orefs.slice(i, i + 10));
+      var det = {}, failed = false;
+      return chunks.reduce(function (pr, c) { return pr.then(function () { return Detail.get(c).then(function (d) { if (d && d.failed) failed = true; else Object.assign(det, d); }); }); }, Promise.resolve()).then(function () {
+        var outreachOf = function (p) {
+          for (var k = 0; k < (p.ownerRefs || []).length; k++) {
+            var it = det[p.ownerRefs[k]], o = it && it.ok && it.data ? it.data.outreach : undefined;
+            if (o === undefined) continue;
+            if (o === null) return ["Could not be read", ""];
+            var st = o.status ? String(o.status).charAt(0).toUpperCase() + String(o.status).slice(1) : (o.note_count || (o.notes || []).length ? "No status" : "No outreach recorded");
+            return [st, mdy(lastNoteAt(o)) || ""];
+          }
+          return ["", ""];
+        };
+        var lines = [Call.CSV_HEAD.join(",")];
+        people.forEach(function (p) {
+          var out = outreachOf(p);
+          lines.push([p.name, p.companies.join("; "), p.roles.join("; "), p.group, p.phones.join("; "), p.emails.join("; "), p.addresses.join("; "),
+            p.bld.map(function (b) { return b.title; }).join("; "), p.bld.length, p.owners.join("; "), p.bld.map(function (b) { return b.units != null ? b.units : "–"; }).join("; "),
+            p.top != null ? p.top : "", p.mat ? mdy(p.mat) : "", out[0], out[1], p.sources.join("; ")].map(csvCell).join(","));
+        });
+        var blob = new Blob([lines.join("\r\n")], {type: "text/csv"});
+        var a = h("a", {href: URL.createObjectURL(blob), download: "call-list-" + etToday() + ".csv"});
+        document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+        var n = people.length, nb = res.buildings || rows.length, miss = res.missing || [];
+        var msg = n ? "Exported " + int(n) + (n === 1 ? " person" : " people") + " for " + (res.withContacts < nb ? int(res.withContacts) + " of " + int(nb) : int(nb)) + (nb === 1 ? " building." : " buildings.") +
+          (miss.length === 1 ? " " + dispAddr(miss[0]) + " has no contact on file." : miss.length > 1 ? " " + int(miss.length) + " have no contact on file." : "") +
+          (failed ? " Outreach status couldn’t load." : "")
+          : "None of these buildings has a phone or email on file.";
+        toast(msg);
+        App.lastCallCsv = {rows: n, buildings: nb, withContacts: res.withContacts, missing: miss.length, parties: !!opt.parties, message: msg};
+        return n;
+      });
     });
+  },
+  /* the toolbar's "Export call list": who goes in */
+  exportMenu: function (btn, rows) {
+    Menu.open(btn, [
+      {label: "Owners, their contacts and managers", icon: "phone", run: function () { Call.exportCsv(rows, {parties: false}); }},
+      {label: "Also past buyers and sellers", icon: "phone", run: function () { Call.exportCsv(rows, {parties: true}); }}
+    ]);
   }
 };
 document.addEventListener("mousedown", function (e) { if (Call.pop && !Call.pop.contains(e.target) && !(Call.pop._owner && Call.pop._owner.contains(e.target))) Call.closePop(); }, true);
+/* the units popover closes on a click outside it: ONE listener for every record page (a listener per page piled up
+   and kept each old page alive, second browser review N8) */
+document.addEventListener("click", function (e) {
+  var pop = document.getElementById("mt-units-pop"); if (!pop || pop.hidden) return;
+  var tg = document.querySelector('[aria-controls="mt-units-pop"]');
+  if (!pop.contains(e.target) && !(tg && tg.contains(e.target))) { pop.hidden = true; if (tg) tg.setAttribute("aria-expanded", "false"); }
+});
 window.addEventListener("resize", function () { Call.closePop(); });
 /* spreadsheet formula guard (finding 11): a value a spreadsheet would read as a formula, also after leading spaces, or
    that starts with a tab or carriage return, gets a leading apostrophe; then RFC 4180 quoting */
-function csvCell(v) { v = v == null ? "" : String(v); if (/^\s*[=+\-@]|^[\t\r]/.test(v)) v = "'" + v; return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+/* bidirectional-text controls (U+202A-U+202E, U+2066-U+2069) reverse text on screen and in a spreadsheet (review nit) */
+var BIDI = /[‪-‮⁦-⁩]/g;
+function csvCell(v) { v = v == null ? "" : String(v).replace(BIDI, ""); if (/^\s*[=+\-@]|^[\t\r]/.test(v)) v = "'" + v; return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
 App.callCsv = function (rows) { return Call.exportCsv(rows); };
 
 var Rec = {
@@ -1361,7 +1651,7 @@ var Rec = {
     if (!p.r) { go({v: "today"}); return; }
     if (!App.ready) { if (App.empty) return emptyIndex(Rec.el, "Building"); skeleton(Rec.el, "rec", Rec.guessTitle(p.r), p); return; }
     var want = p.r;
-    W.call("record", {ref: want, today: etToday(), shelf: Data.shelf()}).then(function (m) {
+    W.call("record", {ref: want, today: etToday(), shelf: Data.shelf(), point: p.p || null}).then(function (m) {
       if (Rec.params !== p) return;
       if (!m.ok) { Rec.missing(p); return; }
       Rec.m = m;
@@ -1369,10 +1659,24 @@ var Rec = {
       Recent.addViewed({ref: m.ref, kind: m.kind, title: m.title, sub: m.kind === "owner" ? m.hq : m.placeShort, units: m.kind === "owner" ? m.units : m.units && m.units.used ? m.units.used.units : null});
       if (m.kind === "owner") Owner.render(m, p); else Rec.render(m, p);
       Views.restore(p);
+      /* opened to show one of its sections (an Owner 360 property's several TOPA filings) */
+      var js = App.jumpSection; App.jumpSection = null;
+      if (js && js.ref === m.ref && now() - js.at < 10000) { var sec = $(js.id); if (sec) sec.scrollIntoView({block: "start"}); }
+      Rec.pointDone = p.p ? Rec.point(true) : true;
       Rec.loadDetail(m, p);
     });
   },
   refresh: function () { if (Rec.params) { var p = Rec.params, st = $("mt-view").scrollTop; Rec.show(p); setTimeout(function () { $("mt-view").scrollTop = st; }, 0); } },
+  /* critic A3: a record opened from a person or phone search scrolls to Who to call, tints that person's row and puts the
+     focus on their first number (or the row) */
+  point: function (scroll) {
+    var tr = document.querySelector("#sec-call tr.is-pointed"); if (!tr) return false;
+    if (scroll) tr.scrollIntoView({block: "center"});
+    var f = tr.querySelector("a.mt-tel, a.mt-mail");
+    if (!f) { tr.setAttribute("tabindex", "-1"); f = tr; }
+    try { f.focus({preventScroll: true}); } catch (e) {}
+    return true;
+  },
   guessTitle: function (ref) {
     var w = Watch.items.get(ref); if (w && w.label) return dispAddr(w.label);
     var v = Recent.viewed().filter(function (x) { return x.ref === ref; })[0]; return v ? v.title : null;
@@ -1386,7 +1690,7 @@ var Rec = {
   },
   loadDetail: function (m, p) {
     if (!m.detailRefs || !m.detailRefs.length) return;
-    Detail.get(m.detailRefs, m.detailAddr).then(function (d) {
+    Detail.get(m.detailRefs, m.detailAddr).then(function (d) { return Rec.rekeyed(m, d); }).then(function (d) {
       if (Rec.params !== p || Rec.m !== m) return;
       Rec.det = d;
       var st = $("mt-view").scrollTop;
@@ -1394,6 +1698,29 @@ var Rec = {
       Call.refresh(m.contacts, d, m.kind === "owner" ? Owner.callCtx(m) : Rec.callCtx(m)).then(function () { Views.reRestore(p); });
       $("mt-view").scrollTop = st;
       Views.reRestore(p);
+    });
+  },
+  /* JOB 3: a LoanID id the live snapshot no longer has ("not in the current snapshot": LoanID re-keyed the property).
+     Ask ONCE more with the current id for the building from rec_loanid (app.worker.js lidCurrent). Exactly one current
+     record answering: its detail is used and says so; none, or several at the address: the page says so plainly. */
+  rekeyed: function (m, d) {
+    if (!d || d.failed) return d;
+    var gone = m.detailRefs.filter(function (r) { var it = d[r]; return /^lid:/.test(r) && it && !it.ok && /not in the current snapshot/i.test(it.error || ""); });
+    if (!gone.length) return d;
+    return Promise.all(gone.map(function (r) { return W.call("lidCurrent", {ref: r}).then(function (x) { return {ref: r, cands: x && x.ok ? x.refs || [] : []}; }); })).then(function (list) {
+      var ask = []; list.forEach(function (x) { x.cands.forEach(function (c) { if (ask.indexOf(c) < 0 && ask.length < 10) ask.push(c); }); });
+      var mark = function (d2) {
+        list.forEach(function (x) {
+          var ok = x.cands.filter(function (c) { return d2 && !d2.failed && d2[c] && d2[c].ok; });
+          var it0 = d[x.ref], old = String(x.ref).split(":").slice(2).join(":");
+          if (ok.length === 1) d[x.ref] = Object.assign({}, d2[ok[0]], {ref: x.ref, rekeyed: {from: old, to: String(ok[0]).split(":").slice(2).join(":"), ref: ok[0]}});
+          else d[x.ref] = Object.assign({}, it0, {gone: true, candidates: ok.length});
+        });
+        return d;
+      };
+      if (!ask.length) return mark({});
+      App.stats.rekey = (App.stats.rekey || 0) + 1;
+      return Detail.get(ask).then(mark, function () { return mark({}); });
     });
   },
   /* the compact sticky header and the section in view */
@@ -1408,9 +1735,11 @@ var Rec = {
     function track() {
       raf = 0;
       if (!links.length || !root.isConnected) return;
-      var top = view.getBoundingClientRect().top + head.getBoundingClientRect().height + 24, cur = links[0];
+      /* the link underlined is the section whose band is pinned under the header: its top has passed the band's middle.
+         No "bottom of the page = last link" rule (critic P5: it underlined In other tools under the Sales band). */
+      var band = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--mt-sec-band-h")) || 48;
+      var top = view.getBoundingClientRect().top + head.getBoundingClientRect().height + band / 2, cur = links[0];
       links.forEach(function (a) { var sec = root.querySelector(a.getAttribute("href")); if (sec && sec.getBoundingClientRect().top <= top) cur = a; });
-      if (view.scrollTop + view.clientHeight >= view.scrollHeight - 2) cur = links[links.length - 1];
       links.forEach(function (a) { var on = a === cur; a.classList.toggle("is-current", on); if (on) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
     }
     if (Rec.scrollFn) view.removeEventListener("scroll", Rec.scrollFn);
@@ -1441,39 +1770,62 @@ var Rec = {
     });
     return b;
   },
-  toolMenu: function (m, title) {
-    var b = h("button", {class: "mt-btn", type: "button", "aria-haspopup": "menu", "aria-expanded": "false"}, "Open in tool", ico("chev-down"));
-    var opts = [];
-    var addOpt = function (ref, label, addr) { var pr = DRV.parseRef(ref); if (pr) opts.push({label: label || "Open in " + TOOL_NAME[pr.tool], icon: pr.tool, run: function () { openInTool(ref, {addr: addr, fromLabel: title}); }}); };
-    if (m.loan.items[0]) addOpt(m.loan.items[0].ref, null, m.detailAddr[m.loan.items[0].ref]);
-    if (m.owner.owners[0]) addOpt(m.owner.owners[0].ref);
-    if (m.filings.items[0]) addOpt(m.filings.items[0].ref);
-    if (m.listings.items[0]) addOpt(m.listings.items[0].ref);
-    var sale = m.sales.items.filter(function (s) { return s.tool !== "loanid"; })[0]; if (sale) addOpt(sale.ref);
-    var self = DRV.parseRef(m.ref); if (self && !opts.some(function (o) { return o.icon === self.tool; })) addOpt(m.ref);
-    if (!opts.length) b.setAttribute("aria-disabled", "true");
-    b.addEventListener("click", function () { if (Menu.owner === b) { Menu.close(); return; } Menu.open(b, opts); });
-    return b;
+  /* "Open in": this building in each tool that has it, one visible button per tool, under the title (links.md 1, the
+     header menu made visible). LoanID: its parcel (the first of several); Owner 360: the building (its property, not
+     the owner); TOPA: the newest filing; MarketIQ: the active listing, else the newest; MAMF Deals: the newest sale.
+     The record's own tool always has its button. */
+  toolRow: function (m) {
+    var row = h("div", {class: "mt-rec-tools", role: "group", "aria-label": "Open this building in a tool"}, h("span", {class: "mt-rec-tools-lab", "aria-hidden": "true"}, "Open in"));
+    var seen = {}, n = 0;
+    var put = function (ref, title, lead, addr) {
+      var pr = DRV.parseRef(ref); if (!pr || seen[pr.tool]) return;
+      /* a record that covers more than this building says so on its button (DESIGN.md section 15, honest words; critic P4) */
+      var big = m.links.items.filter(function (x) { return x.ref === ref && x.tier === "partof" && x.bigger; })[0];
+      var lab = TOOL_NAME[pr.tool] + (big ? ", larger property" : "");
+      if (big) title = "Open in " + TOOL_NAME[pr.tool] + ": its record for " + (big.title || "a larger property") + ", which includes this building";
+      var b = toolBtn(ref, {short: true, shortLabel: lab, lead: lead, addr: addr, title: title, what: m.title}); if (!b) return;
+      if (big) b.dataset.covers = "more";
+      seen[pr.tool] = true; n++; row.appendChild(b);
+    };
+    var L = m.loan.items;
+    if (L[0]) put(L[0].ref, L.length > 1 ? "Open in LoanID: parcel " + (L[0].addr || L[0].name || "") + " (1 of " + L.length + ", each parcel has its own button under Loan)" : "Open in LoanID", null, m.detailAddr[L[0].ref]);
+    var P = m.owner.props[0]; if (P) put(P.ref, "Open the building in Owner 360", "Open building in ");
+    var F = m.filings.items[0]; if (F) put(F.ref, "Open in TOPA Tracker: " + (m.filings.items.length > 1 ? "the newest filing, " : "") + (F.tabTitle || "filing") + (F.date ? " of " + mdy(F.date) : ""));
+    var A = m.listings.items.filter(function (l) { return l.status === "Active"; })[0] || m.listings.items[0];
+    if (A) put(A.ref, "Open in MarketIQ: " + (A.status === "Active" ? "the active listing" : "the newest listing") + (A.on_market ? " of " + mdy(A.on_market) : ""));
+    var md = null; m.sales.items.some(function (s) { md = (s.members || [s.ref]).filter(function (r) { return /^md:/.test(r); })[0] || null; return !!md; });
+    if (md) put(md, "Open in MAMF Deals: the newest sale it has");
+    var self = DRV.parseRef(m.ref); if (self && !seen[self.tool]) put(m.ref, "Open in " + TOOL_NAME[self.tool] + ": this record", null, m.lidAddr && m.lidAddr[m.ref]);
+    return n ? row : null;
   },
   prov: function (p, title) {
     if (!p) return null;
     return h("span", {class: "mt-prov" + (p.stale || p.behind ? " is-stale" : ""), title: title || (TOOL_NAME[p.tool] + " is usually rebuilt within " + p.cadence + " days" + (p.behind ? ". The tool itself has newer data than this page" : ""))}, p.text);
   },
-  section: function (id, title, n, provs, openRef, openLabel, opt) {
+  /* a record section: its band names it, counts it and says where its rows come from; data-tool is the tool its rows
+     come from (the Sales section's is the tool of its newest row, as its provenance says), which colours the band.
+     openRef: the section's one item, opened in its tool from the band (openLead: "Open in ", "Open owner in "...);
+     opt.btns: more buttons for the band. A section of several items puts one button on each item instead. */
+  section: function (id, title, n, provs, openRef, openLead, opt) {
     opt = opt || {};
     var end = h("div", {class: "mt-section-end"});
     var ps = (provs || []).filter(Boolean);
     if (ps.length === 1) end.appendChild(Rec.prov(ps[0]));
     else if (ps.length > 1) end.appendChild(Rec.prov({text: ps.map(function (p) { return p.text; }).join("; "), stale: ps.some(function (p) { return p.stale; }), behind: ps.some(function (p) { return p.behind; }), tool: ps[0].tool, cadence: ps[0].cadence},
       ps.map(function (p) { return p.text; }).join(". ")));
-    if (openRef) {
-      var b = h("button", {class: "mt-btn mt-btn--link", type: "button"}, openLabel);
-      b.addEventListener("click", function () { openInTool(openRef, {addr: opt.addr, fromLabel: Rec.m && Rec.m.title}); });
-      end.appendChild(b);
-    }
-    return h("section", {class: "mt-section" + (opt.first ? " mt-section--first" : ""), id: id, "aria-labelledby": id + "-t"},
+    if (openRef) add(end, toolBtn(openRef, {lead: openLead || "Open in ", addr: opt.addr, what: opt.what || (Rec.m && Rec.m.title)}));
+    (opt.btns || []).forEach(function (b) { add(end, b); });
+    var tool = opt.tool || (ps[0] && TOOL_NAME[ps[0].tool] ? ps[0].tool : null);
+    return h("section", {class: "mt-section" + (opt.first ? " mt-section--first" : ""), id: id, "aria-labelledby": id + "-t", dataset: {tool: tool}},
       h("div", {class: "mt-section-head"}, h("h2", {class: "mt-section-title", id: id + "-t"}, title, n != null ? h("span", {class: "mt-section-n"}, int(n)) : null), end));
   },
+  /* the head of one item in a section of several (a parcel, an owner): its name and its own "Open in" buttons */
+  blockHead: function (text, btns) {
+    var acts = h("span", {class: "mt-block-acts"}); (btns || []).forEach(function (b) { add(acts, b); });
+    return h("div", {class: "mt-block-head"}, h("p", {class: "mt-subhead"}, text), acts.childNodes.length ? acts : null);
+  },
+  /* the "Open in" column of a record table (its header says "Open in"; each button names its tool) */
+  openCol: function (fn) { return {key: "open", label: "Open in", cls: "is-open", blank: true, cell: function (x) { var c = fn(x); return c && c.length !== undefined && !c.nodeType ? h("span", {class: "mt-open-cell"}, c.filter(Boolean)) : c || ""; }}; },
   dl: function (pairs) {
     var dl = h("dl", {class: "mt-dl"});
     pairs.forEach(function (p) {
@@ -1482,7 +1834,20 @@ var Rec = {
     });
     return dl;
   },
-  callCtx: function (m) { var L = m.loan && m.loan.items[0]; return {kind: "building", title: m.title, addr: L ? m.detailAddr[L.ref] : m.addr, key: m.ref}; },
+  /* critic B6: the distress signal for the key facts: LoanID's live score reasons (a preforeclosure, a substitute
+     trustee), else an open foreclosure at the DC recorder, else LoanID's Distressed filter */
+  DISTRESS_RX: /foreclos|lis pendens|substitute trustee|trustee'?s? (sale|deed)|notice of default|in default|bankrupt|tax sale|receiver/i,
+  distress: function (m, det) {
+    var L = m.loan && m.loan.items[0]; if (!L) return null;
+    var it = det && !det.failed ? det[L.ref] : null, sc = it && it.ok && it.data ? it.data.score : null;
+    var rs = sc && sc.reasons ? sc.reasons.filter(function (r) { return Rec.DISTRESS_RX.test(r); }) : [];
+    var rec = /^active/.test(String(L.recorderRaw || "")) ? "Foreclosure under way" + ((/sale (\d{4}-\d{2}-\d{2})/.exec(L.recorderRaw) || [])[1] ? ", sale set for " + mdy(/sale (\d{4}-\d{2}-\d{2})/.exec(L.recorderRaw)[1]) : "") : null;
+    if (rs.length) return {text: rs[0], note: "LoanID score reason", title: rs.concat(rec ? [rec + " (DC recorder)"] : []).join("; ")};
+    if (rec) return {text: rec, note: "DC recorder, in LoanID", title: "The DC recorder lot status LoanID holds: " + (L.recorder || "")};
+    if (L.distressed) return {text: "Flagged as distressed", note: "LoanID filter", title: "LoanID's Distressed filter is on for this building"};
+    return null;
+  },
+  callCtx: function (m) { var L = m.loan && m.loan.items[0]; return {kind: "building", title: m.title, addr: L ? m.detailAddr[L.ref] : m.addr, key: m.ref, point: Rec.params && Rec.params.p || null, lidAddr: m.lidAddr || null}; },
   tierNote: function (x) {
     if (x.tier === "partof" && x.bigger) return h("p", {class: "mt-section-sub"}, "From " + TOOL_NAME[DRV.parseRef(x.ref).tool] + "’s record for " + (x.addr || x.name || "a larger property") + ", which includes this building.");
     return null;
@@ -1503,9 +1868,9 @@ var Rec = {
         m.kindLabel && m.kindLabel !== "Building in LoanID" ? h("p", {class: "mt-rec-kind"}, m.kindLabel) : null,
         h("h1", {class: "mt-h1", title: m.fullTitle && m.fullTitle !== m.title ? m.fullTitle : null}, m.title),
         h("p", {class: "mt-rec-sub"}, [m.name, m.place].filter(Boolean).join(", ")),
-        also),
+        also, Rec.toolRow(m)),
       nav,
-      h("div", {class: "mt-rec-actions"}, watch, Rec.copyBtn("building"), Rec.toolMenu(m, m.title)));
+      h("div", {class: "mt-rec-actions"}, watch, Rec.copyBtn("building")));
     root.appendChild(head);
     var fx = Rec.facts(m); if (fx) root.appendChild(fx);
     root.appendChild(Call.section(m.contacts, Rec.det, Rec.callCtx(m)));
@@ -1518,22 +1883,16 @@ var Rec = {
     clear(el).appendChild(root);
     Rec.sticky(root, head, nav);
   },
+  /* "Part of ..." and "Includes ..." under the title. The tools that have this same building are the "Open in" buttons
+     right below; they are not named again in a sentence (critic P4). */
   also: function (m) {
-    var same = [], part = [], incl = [];
-    var seenTool = {}, TO = {loanid: 0, owner360: 1, topa: 2, marketiq: 3, mamfdeals: 4};
+    var part = [], incl = [];
     m.links.items.forEach(function (l) {
-      if (l.tier === "same" && l.tool !== m.tool && !seenTool[l.tool]) { seenTool[l.tool] = 1; same.push(l); }
       if (l.tier === "partof" && (l.tool === "owner360" || l.tool === "loanid")) (l.bigger ? part : incl).push(l);
     });
-    if (!same.length && !part.length && !incl.length) return null;
-    same.sort(function (a, b) { return TO[a.tool] - TO[b.tool]; });
+    if (!part.length && !incl.length) return null;
     var p = h("p", {class: "mt-rec-also"});
     var jump = function (text) { var a = h("a", {href: "#sec-links"}, text); a.addEventListener("click", function (e) { e.preventDefault(); var s = $("sec-links"); if (s) s.scrollIntoView({block: "start"}); }); return a; };
-    if (same.length) {
-      add(p, "Also in ");
-      same.forEach(function (l, i) { if (i) add(p, i === same.length - 1 ? " and " : ", "); add(p, jump(TOOL_NAME[l.tool])); });
-      add(p, ". ");
-    }
     if (part.length) {
       var l = part[0];
       add(p, "Part of "); add(p, jump(l.title)); add(p, " in " + TOOL_NAME[l.tool] + (part.length > 1 ? " and " + (part.length - 1) + " more" : "") + ". ");
@@ -1545,11 +1904,14 @@ var Rec = {
   facts: function (m) {
     var f = h("div", {class: "mt-facts"});
     /* only facts that have a value: a record from another tool does not open on a row of "Not reported" */
-    var fact = function (label, value, note, title, k) { return h("div", {class: "mt-fact", title: title || null, dataset: {k: k || null}}, h("span", {class: "mt-fact-label"}, label), h("span", {class: "mt-fact-value"}, value), note ? h("span", {class: "mt-fact-note"}, note) : null); };
-    /* units: the owning tool's count, the others behind a toggle only when they differ; never added up */
+    /* data-tool: the tool that owns the value (its label takes that tool's colour and icon, site/color.css) */
+    var fact = function (label, value, note, title, k, tool) { return h("div", {class: "mt-fact", title: title || null, dataset: {k: k || null, tool: tool || null}}, h("span", {class: "mt-fact-label"}, label), h("span", {class: "mt-fact-value"}, value), note ? h("span", {class: "mt-fact-note"}, note) : null); };
+    /* units: the owning tool's count, the others behind a toggle only when they differ; never added up. The note always
+       names the source and what was counted ("LoanID, on the parcel"); the toggle sits on its own line (critic C5). */
     var u = m.units.used;
     if (u) {
-      var uf = fact("Units", int(u.units), null, null, "units");
+      var GRAIN = {parcel: "on the parcel", "loan property": "in the loan property", complex: "in the complex", "sale comp": "in the sale comp", property: "in the property", filing: "as filed", listing: "in the listing", land: "in the listing", sale: "at the sale"};
+      var uf = fact("Units", int(u.units), [TOOL_NAME[u.tool], GRAIN[u.grain]].filter(Boolean).join(", "), null, "units", u.tool);
       if (m.units.flag) uf.appendChild(h("span", {class: "mt-fact-note"}, h("span", {class: "mt-flag", title: "LoanID's own count for this parcel is " + int(m.units.flag.raw) + ", far more than any other tool"}, "LoanID count looks wrong (" + int(m.units.flag.raw) + ")")));
       if (m.units.all.length > 1 && m.units.differ) {
         var others = m.units.all.filter(function (x) { return x.units !== u.units; }).length;
@@ -1572,58 +1934,74 @@ var Rec = {
         };
         m.units.all.forEach(function (x) {
           var used = x === u || (x.ref === u.ref);
-          tb.appendChild(h("tr", {class: used ? "is-used" : null, dataset: {ref: x.ref, also: x.also && x.also.length ? x.also.join(" ") : null}}, h("td", null, (x.tools || [x.tool]).map(function (t) { return TOOL_NAME[t]; }).join(", ")), h("td", {class: "is-num"}, int(x.units)),
+          /* each tool's name opens that tool's record (links.md 1, units popover) */
+          var refs = [x.ref].concat(x.also || []), names = [];
+          refs.forEach(function (r2, k) { if (k) names.push(", "); names.push(toolBtn(r2, {quiet: true, what: what(x), addr: m.lidAddr && m.lidAddr[r2]}) || TOOL_NAME[DRV.parseRef(r2) ? DRV.parseRef(r2).tool : x.tool]); });
+          tb.appendChild(h("tr", {class: used ? "is-used" : null, dataset: {ref: x.ref, also: x.also && x.also.length ? x.also.join(" ") : null}}, h("td", null, names), h("td", {class: "is-num"}, int(x.units)),
             h("td", null, what(x) + (x.tier === "partof" && x.bigger ? ", covering more than this building" : "")), h("td", {class: "is-used-mark"}, used ? "Used on this page" : "")));
         });
         pop.appendChild(h("table", null, tb));
         tg.addEventListener("click", function (e) { e.stopPropagation(); var o = tg.getAttribute("aria-expanded") !== "true"; tg.setAttribute("aria-expanded", o ? "true" : "false"); pop.hidden = !o; });
-        document.addEventListener("click", function cl(e) { if (!pop.isConnected) { document.removeEventListener("click", cl); return; } if (!pop.contains(e.target) && e.target !== tg) { pop.hidden = true; tg.setAttribute("aria-expanded", "false"); } });
         pop.addEventListener("keydown", function (e) { if (e.key === "Escape") { pop.hidden = true; tg.setAttribute("aria-expanded", "false"); tg.focus(); } });
-        uf.appendChild(tg); uf.appendChild(pop);
-      } else if (m.units.all.length > 1) uf.appendChild(h("span", {class: "mt-fact-note", title: m.units.all.map(function (x) { return TOOL_NAME[x.tool]; }).filter(function (t, i, a) { return a.indexOf(t) === i; }).join(", ")}, "All tools: " + int(u.units)));
-      else uf.appendChild(h("span", {class: "mt-fact-note"}, TOOL_NAME[u.tool]));
+        uf.appendChild(h("span", {class: "mt-fact-note"}, tg)); uf.appendChild(pop);
+      } else if (m.units.all.length > 1) uf.appendChild(h("span", {class: "mt-fact-note", title: m.units.all.map(function (x) { return TOOL_NAME[x.tool]; }).filter(function (t, i, a) { return a.indexOf(t) === i; }).join(", ")}, "The other tools agree"));
       f.appendChild(uf);
     }
     var L = m.loan.items[0];
-    if (L && L.score != null) f.appendChild(fact("LoanID priority", [h("span", {class: "mt-score"}, String(L.score))], L.tier2 ? h("span", {class: "mt-status mt-status--" + L.tier2}, TIER[L.tier2] || L.tier2) : null, SCORE_TITLE, "score"));
-    if (L && L.balance != null) f.appendChild(fact("Loan balance", money(L.balance), L.blanket ? L.blanket.note : L.trepp ? "Trepp" : "Recorded mortgage", L.blanket ? "The same mortgage (lender, amount and maturity) is recorded on " + L.blanket.n + " LoanID parcels. Counted once in any total." : null, "balance"));
-    if (L && L.mat) f.appendChild(fact("Maturity", L.matDays != null && L.matDays < 0 ? h("span", {class: "mt-matured"}, "Matured " + mdy(L.mat)) : mdy(L.mat), inDays(L.matDays), null, "mat"));
-    var O = m.owner.owners[0];
-    if (O) f.appendChild(fact("Owner", h("span", {class: "mt-trunc mt-fact-owner"}, link({v: "rec", r: O.ref}, O.name, null, {title: O.name})), "Owner 360 group", null, "owner"));
-    else if (m.owner.deed[0]) f.appendChild(fact("Owner", h("span", {class: "mt-trunc mt-fact-owner", title: m.owner.deed[0]}, m.owner.deed[0]), "On the deed, LoanID", null, "owner"));
+    if (L && L.score != null) f.appendChild(fact("LoanID priority", [h("span", {class: "mt-score"}, String(L.score))], L.tier2 ? h("span", {class: "mt-status mt-status--" + L.tier2}, TIER[L.tier2] || L.tier2) : null, SCORE_TITLE, "score", "loanid"));
+    if (L && L.balance != null) f.appendChild(fact("Loan balance", money(L.balance), L.blanket ? L.blanket.note : L.trepp ? "Trepp" : "Recorded mortgage", L.blanket ? "The same mortgage (lender, amount and maturity) is recorded on " + L.blanket.n + " LoanID parcels. Counted once in any total." : null, "balance", "loanid"));
+    /* a maturity 0-365 days ahead is due soon: red, 600 (with its "In N days" in words) */
+    if (L && L.mat) f.appendChild(fact("Maturity", L.matDays != null && L.matDays < 0 ? h("span", {class: "mt-matured"}, "Matured " + mdy(L.mat)) : h("span", {class: L.matDays != null && L.matDays <= 365 ? "mt-due-soon" : null}, mdy(L.mat)), inDays(L.matDays), null, "mat", "loanid"));
+    var O = m.owner.owners[0], SA = m.soldAfter;
+    /* critic B2: when the newest sale's seller is the owner named here, say who bought it */
+    var soldNote = SA ? h("span", {title: "The newest recorded sale (" + TOOL_NAME[SA.tool] + ") is later than this owner record"}, "Sold " + mdy(SA.date) + " to " + SA.buyer) : null;   /* news, not a data problem: no warning triangle (critic P3) */
+    if (O) f.appendChild(fact("Owner", h("span", {class: "mt-trunc mt-fact-owner"}, link({v: "rec", r: O.ref}, O.name, null, {title: O.name})), soldNote || "Owner 360 group", null, "owner", "owner360"));
+    else if (m.owner.deed[0]) f.appendChild(fact("Owner", h("span", {class: "mt-trunc mt-fact-owner", title: m.owner.deed[0]}, m.owner.deed[0]), soldNote || (m.owner.deedFrom === "deed" ? "On the deed, LoanID" : "Owner in LoanID"), null, "owner", "loanid"));
     var S0 = m.sales.items.filter(function (s) { return s.date; })[0];
     if (S0) f.appendChild(fact("Last sale", money(S0.price) || "Price not reported",
-      [mdy(S0.date), S0.portfolio ? (S0.portfolioNote || "portfolio sale").replace(/^Part of/, "part of").replace(/^Covers/, "covers") : S0.ppu && S0.units ? money(S0.ppu) + " per unit (" + int(S0.units) + " units in the sale)" : null].filter(Boolean).join(", "),
-      S0.portfolio ? "One price for several buildings: a per-unit figure for this building would be wrong" : null, "sale"));
+      S0.partial ? [mdy(S0.date) + ", ", h("span", {class: "mt-flag", title: "Under 35% of the price per unit of the sale before it: most likely a part interest or a share of a portfolio"}, S0.partial.note)]
+        : [mdy(S0.date), S0.portfolio ? (S0.portfolioNote || "portfolio sale").replace(/^Part of/, "part of").replace(/^Covers/, "covers") : S0.ppu && S0.units ? money(S0.ppu) + " per unit (" + int(S0.units) + " units in the sale)" : null].filter(Boolean).join(", "),
+      S0.portfolio ? "One price for several buildings: a per-unit figure for this building would be wrong" : null, "sale", S0.tool));
+    /* critic B6: a distress signal is the reason to call; it is a key fact. The live score reasons replace it when they arrive. */
+    var dz = Rec.distress(m, null);
+    if (dz) f.appendChild(fact("Distress", h("span", {class: "mt-distress"}, dz.text), dz.note, dz.title, "distress", "loanid"));   /* a reason to call, not a data problem (critic P3) */
     var A0 = m.listings.items.filter(function (l) { return l.status === "Active"; })[0];
-    if (A0) f.appendChild(fact("Asking", money(A0.ask) || "Not given", "Listed " + mdy(A0.on_market), null, "ask"));
+    if (A0) f.appendChild(fact("Asking", money(A0.ask) || "Not given", "Listed " + mdy(A0.on_market), null, "ask", "marketiq"));
     return f.childNodes.length ? f : null;
   },
   loanSec: function (m) {
     var L = m.loan.items, first = L[0];
-    var s = Rec.section("sec-loan", "Loan and priority", L.length > 1 ? L.length : null, [m.loan.prov], first ? first.ref : null, "Open in LoanID", {addr: first ? m.detailAddr[first.ref] : null});
+    /* one parcel: its "Open in LoanID" sits in the band; several: each parcel has its own */
+    var s = Rec.section("sec-loan", "Loan and priority", L.length > 1 ? L.length : null, [m.loan.prov], L.length === 1 ? first.ref : null, "Open in ", {addr: first ? m.detailAddr[first.ref] : null, tool: "loanid"});
     if (!L.length) {
-      var acts = null;
+      var acts = h("div", {class: "mt-empty-acts"});
       if (m.loan.search) {
         var sb = h("button", {class: "mt-btn mt-btn--sm", type: "button"}, ico("search"), "Search for “" + m.loan.search + "”");
         sb.addEventListener("click", function () { Search.input.value = m.loan.search; Search.input.focus(); Search.run(m.loan.search, perf()); });
-        acts = h("div", {class: "mt-empty-acts"}, sb);
+        acts.appendChild(sb);
+      }
+      /* LoanID can only land NEAR this building: its market's map (links.md 11), worded so */
+      var mk = m.market && DRV.tools.loanid.markets.indexOf(m.market) >= 0 ? m.market : null;
+      if (mk && toolMode("loanid") !== "off") {
+        var mb = h("button", {class: "mt-btn mt-btn--sm mt-btn--tool", type: "button", dataset: {tool: "loanid", open: "lid:" + mk}, title: "LoanID has no parcel for this building: this opens its " + MARKET[mk] + " map, where you can look around it"}, "Open LoanID’s " + MARKET[mk] + " map");
+        mb.addEventListener("click", function () { MT.frames.open("loanid", {market: mk}, {from: {label: m.title, route: MT.router.current(), scroll: $("mt-view").scrollTop}}); });
+        acts.appendChild(mb);
       }
       s.appendChild(h("div", {class: "mt-empty"}, h("p", null, h("strong", null, "No LoanID parcel matched this address."),
-        m.loan.possible ? " " + m.loan.possible + (m.loan.possible === 1 ? " possibly related LoanID parcel is" : " possibly related LoanID parcels are") + " listed under In other tools." : ""), acts));
+        m.loan.possible ? " " + m.loan.possible + (m.loan.possible === 1 ? " possibly related LoanID parcel is" : " possibly related LoanID parcels are") + " listed under In other tools." : ""), acts.childNodes.length ? acts : null));
       return s;
     }
     L.forEach(function (x, i) {
       var blk = h("div", {class: "mt-loan", dataset: {ref: x.ref}});
-      if (L.length > 1) blk.appendChild(h("p", {class: "mt-subhead"}, x.name ? x.name + ", " + (x.addr || "") : x.addr || ""));
+      if (L.length > 1) blk.appendChild(Rec.blockHead(x.name ? x.name + ", " + (x.addr || "") : x.addr || "", [toolBtn(x.ref, {addr: m.detailAddr[x.ref], what: x.addr || x.name})]));
       var tn = Rec.tierNote(x); if (tn) blk.appendChild(tn);
       blk.appendChild(Rec.dl([
         {k: "lender", label: "Lender", value: x.lender},
         {k: "score", label: "LoanID priority", title: SCORE_TITLE, value: x.score != null ? [h("span", {class: "mt-score"}, String(x.score)), x.tier2 ? h("span", {class: "mt-status mt-status--" + x.tier2}, TIER[x.tier2] || x.tier2) : null] : null},
         {k: "balance", label: "Balance", num: true, value: x.balance != null ? [money(x.balance), h("span", {class: "mt-src"}, x.blanket ? x.blanket.note : x.trepp ? "Trepp" : "Recorded mortgage")] : null},
-        {k: "mat", label: "Maturity", num: true, value: x.mat ? [x.matDays != null && x.matDays < 0 ? h("span", {class: "mt-matured"}, mdy(x.mat)) : mdy(x.mat), " ", h("span", {class: "mt-faint"}, "(" + (x.matDays != null && x.matDays < 0 ? "matured " : "") + inDays(x.matDays).toLowerCase() + ")")] : null},
+        {k: "mat", label: "Maturity", num: true, value: x.mat ? [x.matDays != null && x.matDays < 0 ? h("span", {class: "mt-matured"}, mdy(x.mat)) : h("span", {class: x.matDays != null && x.matDays <= 365 ? "mt-due-soon" : null}, mdy(x.mat)), " ", h("span", {class: "mt-faint"}, "(" + (x.matDays != null && x.matDays < 0 ? "matured " : "") + inDays(x.matDays).toLowerCase() + ")")] : null},
         {k: "units", label: "Units", num: true, value: x.units != null ? [int(x.units), h("span", {class: "mt-src"}, ({parcel: "on the parcel", "loan property": "in the loan property", complex: "in the complex", "sale comp": "in the sale comp"})[x.grain] || ""), x.unitsFlag ? h("span", {class: "mt-flag mt-flag--inline"}, "Looks wrong") : null] : null},
-        {k: "distressed", label: "Distressed", value: x.distressed == null ? null : x.distressed ? "Yes" : "No"},
+        {k: "distressed", label: "Distressed (LoanID filter)", title: "LoanID's own Distressed filter. A filing such as a preforeclosure can still be among the score reasons below.", value: x.distressed == null ? null : x.distressed ? "Yes" : "No"},
         {k: "sources", label: "Sources", value: ({reonomy: "Reonomy", both: "Reonomy and Trepp", trepp: "Trepp", costar: "CoStar", yardi: "Yardi", rod: "DC recorder"})[x.src] || x.src},
         x.recorder ? {k: "recorder", label: "DC recorder", value: x.recorder} : null,
         x.apn ? {k: "apn", label: "Parcel", value: h("span", {class: "mt-id"}, x.apn)} : null
@@ -1634,18 +2012,22 @@ var Rec = {
     return s;
   },
   ownerSec: function (m) {
-    var O = m.owner.owners[0];
-    var s = Rec.section("sec-owner", "Owner", m.owner.owners.length > 1 ? m.owner.owners.length : null, [m.owner.prov], O ? O.ref : null, "Open in Owner 360");
+    var O = m.owner.owners[0], several = m.owner.owners.length > 1;
+    /* each owner: the owner in Owner 360, and this building there (its property: openProp, in place) */
+    var btns = function (o) { return [toolBtn(o.ref, {lead: "Open owner in ", what: o.name}), o.viaProp ? toolBtn(o.viaProp, {lead: "Open building in ", what: m.title}) : null]; };
+    var s = Rec.section("sec-owner", "Owner", several ? m.owner.owners.length : null, [m.owner.prov], null, null, {tool: "owner360", btns: O && !several ? btns(O) : []});
     if (!O && !m.owner.deed.length) { s.appendChild(h("p", {class: "mt-empty"}, h("strong", null, "No owner group in Owner 360 for this building."))); return s; }
     m.owner.owners.forEach(function (o, i) {
       var prop = m.owner.props.filter(function (p) { return p.ref === o.viaProp; })[0];
       var blk = h("div", {class: "mt-owner", dataset: {ref: o.ref}});
+      if (several) blk.appendChild(Rec.blockHead(o.name, btns(o)));
       if (prop && prop.tier === "partof" && prop.bigger) blk.appendChild(h("p", {class: "mt-section-sub"}, "Owner 360 groups this building in " + (prop.name || prop.addr) + ", which includes it."));
       var nx = o.nextEvent;
       blk.appendChild(Rec.dl([
         {k: "group", label: "Owner group", value: link({v: "rec", r: o.ref}, o.name)},
-        {k: "outreach", label: "Outreach", value: h("span", {class: "mt-outreach", dataset: {ref: o.ref}}, h("span", {class: "mt-faint"}, "Loading"))},
-        i === 0 ? {k: "deed", label: "Owner on the deed", value: m.owner.deed.length ? m.owner.deed.join("; ") : null} : null,
+        /* critic B10: the outreach log is shown once, in Who to call */
+        {k: "outreach", label: "Outreach", value: (function () { var a = h("a", {href: "#sec-call", class: "mt-link-quiet"}, "In Who to call above"); a.addEventListener("click", function (e) { e.preventDefault(); var s = $("sec-call"); if (s) s.scrollIntoView({block: "start"}); }); return a; })()},
+        i === 0 ? {k: "deed", label: m.owner.deedFrom === "deed" ? "Owner on the deed" : "Owner in LoanID", value: m.owner.deed.length ? m.owner.deed.join("; ") : null} : null,
         {k: "o360score", label: "Owner 360 call score", title: O360_TITLE, num: true, value: o.score != null ? [h("span", {class: "mt-score"}, String(o.score)), h("span", {class: "mt-faint"}, "out of 100")] : null},
         {k: "hq", label: "Based in", value: o.hq || null},
         {k: "portfolio", label: "Portfolio", value: o.n_props != null ? int(o.n_props) + (o.n_props === 1 ? " building, " : " buildings, ") + units(o.units) + " in LoanID markets" : null},
@@ -1654,12 +2036,12 @@ var Rec = {
       ]));
       s.appendChild(blk);
     });
-    if (!O) s.appendChild(Rec.dl([{k: "deed", label: "Owner on the deed", value: m.owner.deed.join("; ")}, {k: "group", label: "Owner group", value: "Not grouped in Owner 360"}]));
+    if (!O) s.appendChild(Rec.dl([{k: "deed", label: m.owner.deedFrom === "deed" ? "Owner on the deed" : "Owner in LoanID", value: m.owner.deed.join("; ")}, {k: "group", label: "Owner group", value: "Not grouped in Owner 360"}]));
     return s;
   },
   filingSec: function (m) {
     var F = m.filings.items;
-    var s = Rec.section("sec-filings", "TOPA filings", F.length || null, [m.filings.prov], F[0] ? F[0].ref : null, "Open in TOPA Tracker");
+    var s = Rec.section("sec-filings", "TOPA filings", F.length || null, [m.filings.prov], null, null, {tool: "topa"});
     if (!F.length) {
       var dc = m.market === "dc" || /, DC\b/.test(m.place || "");
       s.appendChild(h("p", {class: "mt-empty"}, h("strong", null, dc ? "No TOPA filings for this building." : "TOPA covers Washington, DC only."),
@@ -1668,19 +2050,22 @@ var Rec = {
     }
     s.appendChild(table([
       {key: "date", label: "Filed", num: true, sort: function (x) { return x.date; }, cell: function (x) { return mdy(x.date); }},
-      {key: "tab", label: "Filing", sort: function (x) { return x.tabTitle; }, cell: function (x) { return h("span", null, link({v: "rec", r: x.ref}, x.tabTitle), x.type ? h("span", {class: "mt-cell-sub"}, x.type) : null); }},
+      {key: "tab", label: "Filing", sort: function (x) { return x.tabTitle; }, cell: function (x) { return h("span", null, link({v: "rec", r: x.ref}, x.tabTitle), x.type || x.twins ? h("span", {class: "mt-cell-sub", title: x.twins ? "TOPA Tracker has this filing " + (x.twins.length + 1) + " times, with the same date, units, price and parties" : null}, [x.type, x.twins ? (x.twins.length === 1 ? "listed twice in TOPA Tracker" : "listed " + (x.twins.length + 1) + " times in TOPA Tracker") : null].filter(Boolean).join(", ")) : null); }},
       {key: "status", label: "Status", sort: function (x) { return x.state.status; }, cell: function (x) { return x.state.status ? h("span", {title: x.state.status === "Past 420 days" ? "More than 420 days since the offer of sale: the tenants' TOPA rights have run their course" : null}, x.state.label || x.state.status, x.state.stage ? h("span", {class: "mt-cell-sub"}, x.state.stage + ", day " + x.state.days) : x.state.toClose != null ? h("span", {class: "mt-cell-sub"}, "Closed in " + x.state.toClose + " days") : null) : null; }},
       {key: "units", label: "Units", num: true, sort: function (x) { return x.units; }, cell: function (x) { return x.units != null ? int(x.units) : null; }},
       {key: "price", label: "Price", num: true, sort: function (x) { return x.price; }, cell: function (x) { return money(x.price); }},
       {key: "buyer", label: "Buyer", sort: function (x) { return x.buyer; }, cell: function (x) { return x.buyer ? h("span", {class: "mt-trunc", title: x.buyer}, x.buyer) : null; }},
-      {key: "seller", label: "Seller", cls: "mt-col-opt", sort: function (x) { return x.seller; }, cell: function (x) { return x.seller ? h("span", {class: "mt-trunc", title: x.seller}, x.seller) : null; }}
+      {key: "seller", label: "Seller", cls: "mt-col-opt", sort: function (x) { return x.seller; }, cell: function (x) { return x.seller ? h("span", {class: "mt-trunc", title: x.seller}, x.seller) : null; }},
+      /* the filing in TOPA Tracker; its closing comp too when TOPA links one (openComp, links.md 10) */
+      Rec.openCol(function (x) { return [toolBtn(x.ref, {short: true, what: (x.tabTitle || "filing") + (x.date ? " of " + mdy(x.date) : "")}),
+        x.close_ref ? toolBtn(x.close_ref, {short: true, shortLabel: "Closing", lead: "Open the closing comp in ", what: x.addr || m.title, cls: "mt-open-2"}) : null]; })
     ], F, {sortKey: "date", sortDir: "desc", open: function (x) { go({v: "rec", r: x.ref}); }, label: "TOPA filings",
-      rowHook: function (tr, x) { tr.dataset.ref = x.ref; if (x.tier === "partof" && x.bigger) tr.title = "Filed for a larger address that includes this building"; }}));
+      rowHook: function (tr, x) { tr.dataset.ref = x.ref; if (x.twins) tr.dataset.also = x.twins.join(" "); if (x.tier === "partof" && x.bigger) tr.title = "Filed for a larger address that includes this building"; }}));
     return s;
   },
   listingSec: function (m) {
     var Ls = m.listings.items;
-    var s = Rec.section("sec-listings", "Listings", Ls.length || null, [m.listings.prov], Ls[0] ? Ls[0].ref : null, "Open in MarketIQ");
+    var s = Rec.section("sec-listings", "Listings", Ls.length || null, [m.listings.prov], null, null, {tool: "marketiq"});
     if (!Ls.length) { s.appendChild(h("p", {class: "mt-empty"}, h("strong", null, "No MarketIQ listings for this building."))); return s; }
     s.appendChild(table([
       {key: "status", label: "Status", sort: function (x) { return x.status; }, cell: function (x) { return h("span", {class: x.status === "Active" ? "mt-status mt-status--active" : null, title: x.status === "Dead" ? "No longer active: listed more than " + Data.shelf() + " days ago, or taken off the market" : null}, x.statusText || x.status || "–"); }},
@@ -1691,34 +2076,56 @@ var Rec = {
       {key: "units", label: "Units", num: true, sort: function (x) { return x.units; }, cell: function (x) { return x.units != null ? int(x.units) : null; }},
       {key: "firm", label: "Broker", sort: function (x) { return x.firm; }, cell: function (x) { return x.firm ? h("span", {class: "mt-trunc", title: x.firm}, x.firm) : null; }},
       {key: "dom", label: "Days on market", num: true, sort: function (x) { return x.dom; }, cell: function (x) { return x.dom != null ? int(x.dom) : null; }},
-      {key: "closed", label: "Closed", num: true, cls: "mt-col-opt", sort: function (x) { return x.sold; }, cell: function (x) { return x.sold ? [mdy(x.sold), x.price ? h("span", {class: "mt-cell-sub"}, money(x.price)) : null] : null; }}
+      {key: "closed", label: "Closed", num: true, cls: "mt-col-opt", sort: function (x) { return x.sold; }, cell: function (x) { return x.sold ? [mdy(x.sold), x.price ? h("span", {class: "mt-cell-sub"}, money(x.price)) : null] : null; }},
+      /* the listing in MarketIQ; its closed sale too when MarketIQ has one */
+      Rec.openCol(function (x) { return [toolBtn(x.ref, {short: true, what: "the listing" + (x.on_market ? " of " + mdy(x.on_market) : "")}),
+        x.sale_ref ? toolBtn(x.sale_ref, {short: true, shortLabel: "Sale", lead: "Open the sale in ", what: x.sold ? "sold " + mdy(x.sold) : m.title, cls: "mt-open-2"}) : null]; })
     ], Ls, {sortKey: "on", sortDir: "desc", open: function (x) { go({v: "rec", r: x.ref}); }, label: "Listings", rowHook: function (tr, x) { tr.dataset.ref = x.ref; }}));
     s.appendChild(h("div", {class: "mt-detail-slot", dataset: {ref: Ls[0].ref, kind: "miq"}}));
     return s;
   },
   saleSec: function (m) {
-    var Ss = m.sales.items, first = Ss.filter(function (x) { return x.tool !== "loanid"; })[0];
-    var s = Rec.section("sec-sales", "Sales", Ss.length || null, m.sales.provs.slice(0, 1), first ? first.ref : null, first ? "Open in " + TOOL_NAME[first.tool] : "");
+    var Ss = m.sales.items;
+    /* the band's colour is the tool its provenance names (the newest row's); empty: MAMF Deals, which owns sales */
+    var s = Rec.section("sec-sales", "Sales", Ss.length || null, m.sales.provs.slice(0, 1), null, null, {tool: Ss.length ? m.sales.tool : "mamfdeals"});
     if (!Ss.length) { s.appendChild(h("p", {class: "mt-empty"}, h("strong", null, "No recorded sales for this building."), " Checked MAMF Deals, MarketIQ, LoanID and TOPA Tracker comps.")); return s; }
     s.appendChild(table([
       {key: "date", label: "Sold", num: true, sort: function (x) { return x.date; }, cell: function (x) { return x.date ? mdy(x.date) : x.pending ? "Under contract" : null; }},
-      {key: "price", label: "Price", num: true, sort: function (x) { return x.price; }, cell: function (x) { return money(x.price); }},
+      {key: "price", label: "Price", num: true, sort: function (x) { return x.price; }, cell: function (x) {
+        /* critic B3: the same sale in two tools with slightly different prices: the owning tool's price, the other as a second source */
+        if (!x.sources || x.sources.length < 2) return money(x.price);
+        return h("span", {title: x.sources.map(function (s) { return money(s.price) + " in " + TOOL_NAME[s.tool]; }).join("; ")}, money(x.price), h("span", {class: "mt-cell-sub"}, x.sources.length + " sources"));
+      }},
       {key: "units", label: "Units", num: true, title: "Units in the sale, as the sale records them", sort: function (x) { return x.units; }, cell: function (x) { return x.units != null ? int(x.units) : x.parcels > 1 ? h("span", {class: "mt-none", title: "LoanID records this sale on " + x.parcels + " parcels and has no unit count for the whole sale"}, x.parcels + " parcels") : null; }},
-      {key: "ppu", label: "Per unit", num: true, sort: function (x) { return x.portfolio ? null : x.ppu; }, cell: function (x) { return x.portfolio ? h("span", {class: "mt-none", title: x.portfolioNote || "A portfolio sale"}, "Portfolio") : money(x.ppu); }},
+      {key: "ppu", label: "Per unit", num: true, sort: function (x) { return x.portfolio || x.partial ? null : x.ppu; }, cell: function (x) { return x.portfolio ? h("span", {class: "mt-none", title: x.portfolioNote || "A portfolio sale"}, "Portfolio") : x.partial ? h("span", {class: "mt-flag", title: x.partial.note}, "Looks partial") : money(x.ppu); }},
       {key: "buyer", label: "Buyer", sort: function (x) { return x.buyer; }, cell: function (x) { return x.buyer ? h("span", {class: "mt-trunc", title: x.buyer}, x.buyer) : null; }},
       {key: "seller", label: "Seller", sort: function (x) { return x.seller; }, cell: function (x) { return x.seller ? h("span", {class: "mt-trunc", title: x.seller}, x.seller) : null; }},
-      {key: "from", label: "From", sort: function (x) { return TOOL_NAME[x.tool]; }, cell: function (x) {
-        var others = x.chips.filter(function (t) { return t !== x.tool; }).map(function (t) { return TOOL_NAME[t]; });
-        return h("span", {class: "mt-sale-src", dataset: {chips: x.chips.join(" ")}}, TOOL_NAME[x.tool], x.tool === "loanid" ? h("span", {class: "mt-faint"}, " (CoStar)") : null, others.length ? h("span", {class: "mt-faint"}, " (also " + others.join(", ") + ")") : null, x.nm ? h("span", {class: "mt-cell-sub"}, x.nm) : null);
+      /* where the figures come from, and the way into each tool that has this sale: the owning tool first (its button),
+         then every other tool that has the same sale, each opening its own record of it (links.md 1, sales) */
+      {key: "from", label: "From, open in", cls: "mt-col-from", sort: function (x) { return TOOL_NAME[x.tool]; }, cell: function (x) {
+        var memberOf = function (t) {
+          var ms = (x.members || [x.ref]).filter(function (r) { var p = DRV.parseRef(r); return p && p.tool === t; });
+          if (t === x.tool && ms.indexOf(x.ref) >= 0) return x.ref;
+          return ms.filter(function (r) { return m.detailAddr[r]; })[0] || ms[0] || null;   /* LoanID: this building's own parcel first */
+        };
+        var tools = [x.tool].concat(x.chips.filter(function (t) { return t !== x.tool; }));
+        var btns = tools.map(function (t, k) {
+          var r = memberOf(t); if (!r) return null;
+          return toolBtn(r, {short: true, shortLabel: TOOL_NAME[t], what: "the sale" + (x.date ? " of " + mdy(x.date) : ""), addr: m.lidAddr && m.lidAddr[r], cls: k ? "mt-open-also" : null,
+            title: "Open in " + TOOL_NAME[t] + (k ? ": the same sale, as " + TOOL_NAME[t] + " has it" : ": the figures in this row are " + TOOL_NAME[t] + "’s" + (t === "loanid" ? " (CoStar)" : ""))});
+        }).filter(Boolean);
+        return h("span", {class: "mt-sale-src", dataset: {chips: x.chips.join(" ")}}, h("span", {class: "mt-open-cell"}, btns.length ? btns : toolName(x.tool)), x.nm ? h("span", {class: "mt-cell-sub"}, x.nm) : null);
       }}
-    ], Ss, {sortKey: "date", sortDir: "desc", open: function (x) { if (x.tool === "loanid") openInTool(x.ref, {addr: m.detailAddr[x.ref], fromLabel: m.title}); else go({v: "rec", r: x.ref}); }, label: "Sales",
+    ], Ss, {sortKey: "date", sortDir: "desc", label: "Sales",
+      /* a row opens the sale's own page in the Terminal; a LoanID sale is this building's own parcel, which is this page */
+      open: function (x) { go({v: "rec", r: x.ref}); }, linkable: function (x) { return x.ref !== m.ref && !(x.tool === "loanid" && m.detailAddr[x.ref]); },
       rowHook: function (tr, x) { tr.dataset.ref = x.ref; }}));
     return s;
   },
   linkSec: function (m) {
     var items = m.links.items;
     var s = Rec.section("sec-links", "In other tools", items.length || null, [{text: "Matched " + (m.links.built && etDateOfTs(m.links.built) ? mdy(etDateOfTs(m.links.built)) : "at an unknown date"), tool: "links", cadence: 1}], null, null);
-    s.querySelector(".mt-prov").title = "Matches are rebuilt once a day from all five tools. Only direct matches to this record are shown.";
+    s.querySelector(".mt-prov").title = "Matches are rebuilt from all five tools with each update of the Terminal (every 30 minutes on weekdays). Only direct matches to this record are shown.";
     if (!items.length) { s.appendChild(h("p", {class: "mt-empty"}, h("strong", null, "No matches in the other tools."), " Checked LoanID, Owner 360, TOPA Tracker, MarketIQ and MAMF Deals by address, parcel and CoStar property.")); return s; }
     [["same", "Same building"], ["partof", "Part of"], ["possible", "Possibly related"]].forEach(function (T) {
       var l = items.filter(function (x) { return x.tier === T[0]; });
@@ -1726,10 +2133,18 @@ var Rec = {
       var box = h("div", {class: "mt-links-items"});
       var row = h("div", {class: "mt-links-row", dataset: {tier: T[0]}}, h("span", {class: "mt-tier"}, T[1]), box);
       var shown = T[0] !== "possible" || Rec.showPossible;
+      /* the reason every line of this tier shares is said once, above them (critic P4: one sentence printed 7 times) */
+      var oneWhy = l.length > 1 && l.every(function (x) { return x.why === l[0].why; }) ? l[0].why : null;
+      if (shown && oneWhy) box.appendChild(h("p", {class: "mt-links-why"}, oneWhy + (/[.!?]$/.test(oneWhy) ? "" : ".")));
+      /* each match: its page in the Terminal (the name), and the record itself in its tool; an Owner 360 property also
+         its owner there (links.md 1, "In other tools") */
       if (shown) l.forEach(function (x) {
-        box.appendChild(h("div", {class: "mt-ref", dataset: {ref: x.ref, tier: x.tier}}, h("span", {class: "mt-ref-tool"}, TOOL_NAME[x.tool]),
-          h("span", {class: "mt-ref-line"}, link({v: "rec", r: x.ref}, x.title, "mt-ref-name", {title: x.title}), x.unitsText ? h("span", {class: "mt-ref-units"}, x.unitsText) : null),
-          h("span", {class: "mt-ref-why"}, x.why + (x.apn ? ". Parcel " + x.apn : ""))));
+        var acts = h("span", {class: "mt-ref-acts"});
+        add(acts, toolBtn(x.ref, {lead: x.tool === "owner360" ? "Open building in " : "Open in ", what: x.title, addr: m.lidAddr && m.lidAddr[x.ref]}));
+        if (x.ownerRef) add(acts, toolBtn(x.ownerRef, {lead: "Open owner in ", what: x.title}));
+        box.appendChild(h("div", {class: "mt-ref", dataset: {ref: x.ref, tier: x.tier, tool: x.tool}}, h("span", {class: "mt-ref-tool"}, TOOL_NAME[x.tool]),
+          h("span", {class: "mt-ref-line"}, link({v: "rec", r: x.ref}, x.title, "mt-ref-name", {title: x.title}), x.unitsText ? h("span", {class: "mt-ref-units"}, x.unitsText) : null, acts.childNodes.length ? acts : null),
+          oneWhy ? (x.apn ? h("span", {class: "mt-ref-why"}, "Parcel " + x.apn) : null) : h("span", {class: "mt-ref-why"}, x.why + (x.apn ? ". Parcel " + x.apn : ""))));
       });
       if (T[0] === "possible") {
         var b = h("button", {class: "mt-btn mt-btn--link mt-links-more", type: "button", "aria-expanded": shown ? "true" : "false"}, shown ? "Hide possibly related" : "Show " + l.length + " possibly related");
@@ -1749,7 +2164,10 @@ var Rec = {
       clear(slot);
       if (failed || !it || !it.ok) {
         if (slot.dataset.kind === "miq") return;
+        var lp = m.loan && m.loan.prov && m.loan.prov.date ? mdy(m.loan.prov.date) : null;
         var msg = failed ? "Live loan details from LoanID couldn’t load. The figures above are from the index, as dated in this section."
+          : it && it.gone ? (it.candidates > 1 ? "LoanID’s current snapshot no longer has this record, and " + it.candidates + " current LoanID records share its address, so none is shown here. The figures above are from the index" + (lp ? " of " + lp : "") + "."
+            : "LoanID’s current snapshot has no record for this building any more. The figures above are from the index" + (lp ? " of " + lp : "") + ", when LoanID still had it.")
           : "LoanID has no live detail for this record" + (it && it.error ? " (" + it.error + ")" : "") + ". The figures above are from the index.";
         var retry = h("button", {class: "mt-btn mt-btn--sm", type: "button"}, "Try again");
         retry.addEventListener("click", function () { App.detailFail = false; Detail.cache.delete(ref); Rec.loadDetail(m, Rec.params); });
@@ -1757,21 +2175,22 @@ var Rec = {
         return;
       }
       var x = it.data || {};
+      if (it.rekeyed) slot.appendChild(h("p", {class: "mt-prov mt-rekeyed", style: "margin-top:8px"}, "LoanID now keeps this building under another record (id " + it.rekeyed.to + ", at the same address). The live details below are from that record."));
       if (it.tool === "loanid") Rec.fillLoan(slot, x, it);
       if (it.tool === "marketiq") Rec.fillListing(slot, x, it);
     });
-    Array.prototype.forEach.call(root.querySelectorAll(".mt-outreach"), function (o) {
-      var it = d && d[o.dataset.ref];
-      clear(o);
-      if (failed || !it || !it.ok) { o.appendChild(h("span", {class: "mt-faint"}, failed ? "Couldn’t load the live status" : "Not available")); return; }
-      add(o, outreachText(it.data && it.data.outreach));
-    });
+    /* the live score reasons can name a preforeclosure or a substitute trustee: the key facts' Distress follows them */
+    var dz = Rec.distress(m, d), fx = root.querySelector('.mt-fact[data-k="distress"]');
+    if (dz) {
+      var nf = h("div", {class: "mt-fact", title: dz.title || null, dataset: {k: "distress", tool: "loanid"}}, h("span", {class: "mt-fact-label"}, "Distress"), h("span", {class: "mt-fact-value"}, h("span", {class: "mt-distress"}, dz.text)), h("span", {class: "mt-fact-note"}, dz.note));
+      if (fx) fx.replaceWith(nf); else { var facts = root.querySelector(".mt-facts"); if (facts) facts.appendChild(nf); }
+    }
   },
   fillLoan: function (slot, x, it) {
     var tl = x.trepp_loan || {};
     var pairs = [
       tl.rate_pct != null ? {k: "rate", label: "Rate", num: true, value: pct(tl.rate_pct) + (tl.rate_type ? " " + String(tl.rate_type).toLowerCase() : "")} : null,
-      tl.originated ? {k: "originated", label: "Originated", num: true, value: mdy(tl.originated) || tl.originated} : null,
+      mdy(tl.originated) ? {k: "originated", label: "Originated", num: true, value: mdy(tl.originated)} : null,
       tl.original_balance != null ? {k: "orig", label: "Original balance", num: true, value: money(tl.original_balance)} : null,
       tl.source || tl.loan_name ? {k: "loantype", label: "Loan", value: [tl.source, tl.loan_name].filter(Boolean).join(", ")} : null,
       tl.in_special_servicing != null ? {k: "ss", label: "Special servicing", value: tl.in_special_servicing ? "Yes" + (tl.special_servicer ? ", " + tl.special_servicer : "") : "No"} : null,
@@ -1792,14 +2211,17 @@ var Rec = {
     if (morts.length) {
       slot.appendChild(h("p", {class: "mt-subhead"}, "Recorded mortgages"));
       slot.appendChild(table([
-        {key: "recorded", label: "Recorded", num: true, sort: function (r) { return r.recorded; }, cell: function (r) { return mdy(r.recorded) || r.recorded; }},
+        {key: "recorded", label: "Recorded", num: true, sort: function (r) { return r.recorded; }, cell: function (r) { return mdy(r.recorded); }},
         {key: "lender", label: "Lender", sort: function (r) { return r.lender; }, cell: function (r) { return r.lender; }},
         {key: "amount", label: "Amount", num: true, sort: function (r) { return r.amount; }, cell: function (r) { return money(r.amount); }},
-        {key: "matures", label: "Matures", num: true, sort: function (r) { return r.matures; }, cell: function (r) { return mdy(r.matures) || r.matures; }}
-      ], morts, {sortKey: "recorded", sortDir: "desc", label: "Recorded mortgages"}));
+        {key: "matures", label: "Matures", num: true, sort: function (r) { return r.matures; }, cell: function (r) { return mdy(r.matures); }},
+        /* LoanID cannot open one mortgage: it lands on the property, whose panel lists them (links.md 1, honest wording) */
+        Rec.openCol(function (r) { var ref = slot.dataset.ref; return toolBtn(ref, {short: true, lead: "Open property in ", what: "the mortgage recorded " + (mdy(r.recorded) || ""), title: "Open the property in LoanID: its panel lists this mortgage", addr: Rec.m && Rec.m.detailAddr[ref]}); })
+      ], morts, {sortKey: "recorded", sortDir: "desc", label: "Recorded mortgages", rowHook: function (tr) { tr.dataset.ref = slot.dataset.ref; }}));
       if (rm.why) slot.appendChild(h("p", {class: "mt-foot-prov"}, String(rm.why)));
     }
-    if (x.link && /^https:\/\//.test(x.link)) slot.appendChild(h("p", {class: "mt-foot-prov"}, h("a", {href: x.link, target: "_blank", rel: "noopener noreferrer"}, "LoanID source record")));
+    /* LoanID's own page for this record opens INSIDE the Terminal (the band's or the parcel's "Open in LoanID"); the
+       standalone link the detail carries (x.link) is never shown: it left the Terminal for a new tab (links.md 2) */
     var liveDate = it.as_of ? mdy(String(it.as_of).slice(0, 10)) : null, secDate = Rec.m && Rec.m.loan && Rec.m.loan.prov ? mdy(Rec.m.loan.prov.date) : null;
     /* one provenance line per section: the live details say their date only when it differs from the section's */
     if (liveDate && liveDate !== secDate) slot.appendChild(h("p", {class: "mt-foot-prov"}, "Loan details live from LoanID's snapshot of " + liveDate + "."));
@@ -1815,7 +2237,7 @@ var Rec = {
     if (!pairs.length && !x.om_link) return;
     slot.appendChild(h("p", {class: "mt-subhead"}, "Listing details"));
     if (pairs.length) slot.appendChild(Rec.dl(pairs));
-    if (x.om_link && /^https:\/\//.test(x.om_link)) slot.appendChild(h("p", {class: "mt-foot-prov"}, h("a", {href: x.om_link, target: "_blank", rel: "noopener noreferrer"}, "Offering memorandum")));
+    if (x.om_link && /^https:\/\/[^\s"<>]+$/.test(x.om_link) && !NM.ownLink(x.om_link)) slot.appendChild(   /* never one of the firm's own sites or an auth= link (S3) */h("p", {class: "mt-foot-prov"}, h("a", {href: x.om_link, target: "_blank", rel: "noopener noreferrer"}, "Offering memorandum")));
   }
 };
 /* Owner 360's live outreach in one line (worker/CONTRACT.md: status, assigned_to, next_step, notes, note_count) */
@@ -1826,18 +2248,19 @@ function outreachText(o) {
   if (!o || (!o.status && !nn && !o.assigned_to && !o.next_step)) return "No outreach recorded";
   var s = o.status ? String(o.status) : "No status";
   var parts = [s.charAt(0).toUpperCase() + s.slice(1)];
-  if (o.next_step || o.next_step_date) parts.push("next step " + [o.next_step_date ? mdy(o.next_step_date) || o.next_step_date : null, o.next_step].filter(Boolean).join(", "));
+  if (o.next_step || mdy(o.next_step_date)) parts.push("next step " + [mdy(o.next_step_date), o.next_step].filter(Boolean).join(", "));
   if (o.assigned_to_me) parts.push("assigned to you"); else if (o.assigned_to) parts.push("assigned to " + o.assigned_to);
   if (nn) { var la = lastNoteAt(o); parts.push(nn + (nn === 1 ? " note" : " notes") + (la ? ", last " + (mdy(la.slice(0, 10)) || "") : "")); }
   return parts.join(", ");
 }
 
-/* maturity cells: a past date reads "Matured 11/1/2024" and sorts after every date still ahead */
-function matSort(x) { return x.mat ? (x.matDays != null && x.matDays < 0 ? "2" + String(99999999 - +x.mat.replace(/-/g, "")) : "1" + x.mat) : null; }
+/* maturity cells: a past date reads "Matured 11/1/2024" in the warn colour and comes FIRST in the ascending order (the
+   most recently matured first), before every date still ahead: it is the most urgent, not a date after 2054 (critic C6) */
+function matSort(x) { return x.mat ? (x.matDays != null && x.matDays < 0 ? "0" + String(99999999 - +x.mat.replace(/-/g, "")) : "1" + x.mat) : null; }
 function matCell(x) { return x.mat ? x.matDays != null && x.matDays < 0 ? h("span", {class: "mt-matured", title: "This loan's maturity date has passed; it may have been extended or refinanced without a new recording"}, "Matured " + mdy(x.mat)) : mdy(x.mat) : null; }
 var Owner = {
-  deeds: [],
-  callCtx: function (m) { return {kind: "owner", title: m.title, ownerRef: m.ref, key: m.ref}; },
+  deeds: [], added: {},
+  callCtx: function (m) { var la = {}; (m.buildings || []).forEach(function (b) { if (b.lidRef && b.lidAddr) la[b.lidRef] = b.lidAddr; }); return {kind: "owner", title: m.title, ownerRef: m.ref, key: m.ref, point: Rec.params && Rec.params.p || null, lidAddr: la}; },
   render: function (m, p) {
     var el = Rec.el; el.dataset.loaded = "1";
     /* Owner 360's entity (LLC) names from the index join the deed names now; the live ones when they arrive */
@@ -1854,24 +2277,39 @@ var Owner = {
     var paint = function () {
       var on = n && all.every(function (it) { return Watch.has(it.ref); });
       wall.setAttribute("aria-pressed", on ? "true" : "false");
-      wall.title = on ? "Stop watching all " + n : "Adds the owner’s " + n + " buildings to your watchlist";
-      clear(wall); add(wall, [ico(on ? "star-on" : "star"), on ? [h("span", {class: "mt-btn-on"}, "Watching all " + n), h("span", {class: "mt-btn-off"}, "Stop watching all")] : "Watch all " + int(n) + (n === 1 ? " building" : " buildings")]);
+      wall.title = on ? (n === 1 ? "Stop watching this building" : "Stop watching all " + n) : n === 1 ? "Adds the owner’s building to your watchlist" : "Adds the owner’s " + n + " buildings to your watchlist";
+      clear(wall); add(wall, [ico(on ? "star-on" : "star"), on ? [h("span", {class: "mt-btn-on"}, n === 1 ? "Watching" : "Watching all " + n), h("span", {class: "mt-btn-off"}, n === 1 ? "Stop watching" : "Stop watching all")] : n === 1 ? "Watch this building" : "Watch all " + int(n) + " buildings"]);
       if (!n) wall.setAttribute("aria-disabled", "true");
     };
     paint(); Owner.paint = paint;
+    /* critic A4: both have Undo; "Stop watching all" removes only what "Watch all" added here, and asks before it also
+       removes buildings watched one by one before (their Added date and change baseline would go) */
     wall.addEventListener("click", function () {
-      if (all.every(function (it) { return Watch.has(it.ref); })) { all.forEach(function (it) { Watch.remove(it.ref, true); }); toast("Stopped watching " + n + " buildings."); }
-      else { Watch.addMany(all.filter(function (it) { return !Watch.has(it.ref); })); toast("Watching " + n + " buildings of " + m.title + "."); }
+      var mine = Owner.added[m.ref] || [];
+      if (all.every(function (it) { return Watch.has(it.ref); })) {
+        var earlier = all.filter(function (it) { return mine.indexOf(it.ref) < 0; });
+        var stop = function (refs) {
+          var gone = Watch.removeMany(refs); Owner.added[m.ref] = [];
+          paint();
+          toast("Stopped watching " + (gone.length === 1 ? "1 building" : gone.length + " buildings") + " of " + m.title + ".", {action: {label: "Undo", run: function () { Watch.restore(gone); paint(); }}});
+        };
+        if (!earlier.length) { stop(all.map(function (it) { return it.ref; })); return; }
+        MT.confirm({title: "Stop watching all " + n + "?", text: (earlier.length < n ? earlier.length + " of them were on your watchlist before you chose Watch all here. " : "") + "Their Added dates and change history on the watchlist go too.",
+          ok: "Stop watching all", cancel: "Keep watching"}).then(function (ok) { if (ok) stop(all.map(function (it) { return it.ref; })); });
+        return;
+      }
+      var added = Watch.addMany(all);
+      Owner.added[m.ref] = mine.concat(added);
       paint();
+      toast("Watching " + (added.length === 1 ? "1 more building" : added.length + " more buildings") + " of " + m.title + ".", {action: {label: "Undo", run: function () { Watch.removeMany(added); Owner.added[m.ref] = (Owner.added[m.ref] || []).filter(function (r) { return added.indexOf(r) < 0; }); paint(); }}});
     });
-    var open = h("button", {class: "mt-btn", type: "button"}, "Open in Owner 360");
-    open.addEventListener("click", function () { openInTool(m.ref, {fromLabel: m.title}); });
+    var open = toolBtn(m.ref, {lead: "Open in ", what: m.title, cls: "mt-btn--head"});
     var head = h("header", {class: "mt-rec-head"},
       h("div", {class: "mt-rec-head-main"}, backLink(p), h("h1", {class: "mt-h1"}, m.title),
         h("p", {class: "mt-rec-sub"}, (m.okind && m.okind !== "Individual" ? m.okind + " owner group" : "Owner group") + (m.hq ? " based in " + m.hq : ""))),
       nav, h("div", {class: "mt-rec-actions"}, wall, Rec.copyBtn("owner"), open));
     root.appendChild(head);
-    var fact = function (label, value, note, title, k) { if (value == null || value === "") return null; return h("div", {class: "mt-fact", title: title || null, dataset: {k: k}}, h("span", {class: "mt-fact-label"}, label), h("span", {class: "mt-fact-value"}, value), note ? h("span", {class: "mt-fact-note"}, note) : null); };
+    var fact = function (label, value, note, title, k, tool) { if (value == null || value === "") return null; return h("div", {class: "mt-fact", title: title || null, dataset: {k: k, tool: tool || "owner360"}}, h("span", {class: "mt-fact-label"}, label), h("span", {class: "mt-fact-value"}, value), note ? h("span", {class: "mt-fact-note"}, note) : null); };
     /* known debt: Owner 360's own figure when it has one; else LoanID's balances on these buildings, one loan counted once */
     var debt = m.debt != null ? money(m.debt) : money(m.loanDebt);
     var debtNote = m.debt != null ? "Owner 360" : m.loanDebt != null ? "On " + m.withDebt + " of " + m.buildings.length + " buildings, LoanID" : null;
@@ -1879,12 +2317,12 @@ var Owner = {
     root.appendChild(h("div", {class: "mt-facts"},
       fact("Buildings", int(m.n_props), "In LoanID markets", null, "nprops"),
       fact("Units", int(m.units), "Owner 360 count", null, "units"),
-      fact("Known debt", debt, debtNote, debtTitle, "debt"),
+      fact("Known debt", debt, debtNote, debtTitle, "debt", m.debt != null ? "owner360" : "loanid"),
       fact("Next maturity", m.nextMat ? mdy(m.nextMat.date) : null, m.nextMat ? m.nextMat.where : null, null, "nextmat"),
       fact("Owner 360 call score", m.score != null ? String(m.score) : null, m.score != null ? "Out of 100" : null, O360_TITLE, "score"),
       fact("Outreach", h("span", {class: "mt-outreach-v"}, h("span", {class: "mt-faint"}, "Loading")), null, null, "outreach")));
     /* buildings */
-    var s1 = Rec.section("o-bldg", "Buildings", m.buildings.length, [m.prov, m.loanProv ? Object.assign({}, m.loanProv, {text: "loans from " + m.loanProv.text.replace(/ data as of /, " as of ")}) : null], null, null);
+    var s1 = Rec.section("o-bldg", "Buildings", m.buildings.length, [m.prov, m.loanProv ? Object.assign({}, m.loanProv, {text: m.loanProv.text.replace(/^From /, "loans from ")}) : null], null, null);
     if (!m.buildings.length) s1.appendChild(h("p", {class: "mt-empty"}, h("strong", null, "No buildings for this owner in the LoanID markets.")));
     else s1.appendChild(table([
       {key: "addr", label: "Building", sort: function (x) { return x.addr; }, cell: function (x) { return h("span", null, h("a", {href: href({v: "rec", r: x.lidRef || x.ref}), tabindex: "-1", class: "mt-trunc", title: x.addr || x.name || ""}, x.addr || x.name || "Unknown address"), x.name && x.addr ? h("span", {class: "mt-cell-sub mt-trunc", title: x.name}, x.name) : null); }},
@@ -1892,8 +2330,10 @@ var Owner = {
       {key: "units", label: "Units", num: true, sort: function (x) { return x.units; }, cell: function (x) { return x.units != null ? int(x.units) : null; }},
       {key: "balance", label: "Loan balance", num: true, sort: function (x) { return x.balance; }, cell: function (x) { return x.balance == null ? null : h("span", null, money(x.balance), x.blanket ? h("span", {class: "mt-cell-sub", title: "The same mortgage is recorded on " + x.blanket.n + " LoanID parcels; the known debt above counts it once"}, "1 loan, " + x.blanket.n + " parcels") : null); }},
       {key: "mat", label: "Maturity", num: true, firstDir: "asc", sort: matSort, cell: matCell},
-      {key: "score", label: "LoanID priority", title: SCORE_TITLE, sort: function (x) { return x.score; }, cell: function (x) { return x.score != null ? [h("span", {class: "mt-score"}, String(x.score)), x.tier ? h("span", {class: "mt-status mt-status--" + x.tier}, TIER[x.tier]) : null] : null; }},
+      {key: "score", label: "LoanID priority", title: SCORE_TITLE, firstDir: "desc", sort: function (x) { return x.score; }, cell: function (x) { return x.score != null ? [h("span", {class: "mt-score"}, String(x.score)), x.tier ? h("span", {class: "mt-status mt-status--" + x.tier}, TIER[x.tier]) : null] : null; }},
       {key: "sale", label: "Last sale", num: true, cls: "mt-col-opt", sort: function (x) { return x.sale_date; }, cell: function (x) { return mdy(x.sale_date); }},
+      /* the loan figures here are LoanID's: the building's LoanID property; no LoanID parcel: the building in Owner 360 */
+      Rec.openCol(function (x) { return x.lidRef ? toolBtn(x.lidRef, {short: true, what: x.addr || x.name, addr: x.lidAddr}) : toolBtn(x.ref, {short: true, lead: "Open building in ", what: x.addr || x.name}); }),
       {key: "act", label: "Actions", sr: true, cls: "is-act", cell: function (x) { return Owner.rowMenu(x, m); }}
     ], m.buildings, {sortKey: m.hasMat ? "mat" : "score", sortDir: m.hasMat ? "asc" : "desc", open: function (x) { go({v: "rec", r: x.lidRef || x.ref}); }, label: "Buildings",
       rowHook: function (tr, x) { tr.dataset.ref = x.ref; }, keys: function (e, x) { if ((e.key === "w" || e.key === "W") && !e.ctrlKey && !e.metaKey) { Watch.toggle({ref: x.watchRef || x.ref, label: x.addr, kind: "building", addr: x.addr}); return true; } return false; }}));
@@ -1905,8 +2345,11 @@ var Owner = {
       {key: "date", label: "Date", num: true, sort: function (x) { return x.date; }, cell: function (x) { return mdy(x.date); }},
       {key: "event", label: "What happens", sort: function (x) { return x.event; }, cell: function (x) { return x.event; }},
       {key: "where", label: "Building", sort: function (x) { return x.property || x.addr; }, cell: function (x) { return x.lidRef || x.prop_ref ? h("a", {href: href({v: "rec", r: x.lidRef || x.prop_ref}), tabindex: "-1"}, x.property || x.addr || "") : x.property || x.addr; }},
-      {key: "units", label: "Units", num: true, sort: function (x) { return x.units; }, cell: function (x) { return x.units != null ? int(x.units) : null; }}
-    ], m.events, {sortKey: "date", sortDir: "asc", open: function (x) { if (x.lidRef || x.prop_ref) go({v: "rec", r: x.lidRef || x.prop_ref}); }, label: "Coming up"}));
+      {key: "units", label: "Units", num: true, sort: function (x) { return x.units; }, cell: function (x) { return x.units != null ? int(x.units) : null; }},
+      /* the building's LoanID property, else the building in Owner 360; an event with no building gets nothing */
+      Rec.openCol(function (x) { return x.lidRef ? toolBtn(x.lidRef, {short: true, what: x.property || x.addr, addr: x.lidAddr}) : x.prop_ref ? toolBtn(x.prop_ref, {short: true, lead: "Open building in ", what: x.property || x.addr}) : null; })
+    ], m.events, {sortKey: "date", sortDir: "asc", open: function (x) { if (x.lidRef || x.prop_ref) go({v: "rec", r: x.lidRef || x.prop_ref}); }, linkable: function (x) { return !!(x.lidRef || x.prop_ref); }, label: "Coming up",
+      rowHook: function (tr, x) { if (x.lidRef || x.prop_ref) tr.dataset.ref = x.lidRef || x.prop_ref; }}));
     root.appendChild(s2);
     var s3 = Rec.section("o-llc", "Owners on deeds", m.deeds.length || null, [{text: "Grouped by Owner 360, names from LoanID", tool: "owner360", cadence: 14}]);
     Owner.deeds = m.deeds.slice();
@@ -1925,8 +2368,8 @@ var Owner = {
       var ref = x.watchRef || x.ref, w = Watch.has(ref);
       Menu.open(b, [
         {label: "Open", icon: "building", run: function () { go({v: "rec", r: x.lidRef || x.ref}); }},
-        x.lidRef ? {label: "Open in LoanID", icon: "loanid", run: function () { openInTool(x.lidRef, {fromLabel: m.title}); }} : null,
-        {label: "Open in Owner 360", icon: "owner360", run: function () { openInTool(x.ref, {fromLabel: m.title}); }},
+        x.lidRef ? {label: "Open in LoanID", icon: "loanid", run: function () { openInTool(x.lidRef, {addr: x.lidAddr, fromLabel: m.title, anchor: {open: x.lidRef, row: "ref:" + x.ref}, search: x.addr}); }} : null,
+        {label: "Open building in Owner 360", icon: "owner360", run: function () { openInTool(x.ref, {fromLabel: m.title, anchor: {open: x.ref, row: "ref:" + x.ref}}); }},
         "-",
         {label: w ? "Stop watching" : "Watch this building", icon: w ? "star-on" : "star", key: "W", run: function () { Watch.toggle({ref: ref, label: x.addr, kind: "building", addr: x.addr}); }}
       ].filter(Boolean));
@@ -1935,7 +2378,7 @@ var Owner = {
   },
   fill: function (m, d) {
     var it = d && d[m.ref], v = Rec.el.querySelector(".mt-outreach-v");
-    if (v) { clear(v); if (d && d.failed) add(v, h("span", {class: "mt-faint", title: "The live outreach status couldn’t load"}, "Unavailable")); else if (!it || !it.ok) add(v, none("Not reported")); else { var o = it.data && it.data.outreach, la = lastNoteAt(o); add(v, o === null ? "Unavailable" : o && o.status ? String(o.status).charAt(0).toUpperCase() + String(o.status).slice(1) : "None recorded"); if (o && (o.next_step_date || la)) v.parentNode.appendChild(h("span", {class: "mt-fact-note"}, o.next_step_date ? "Next step " + (mdy(o.next_step_date) || "") : "Last note " + (mdy(la.slice(0, 10)) || ""))); } }
+    if (v) { clear(v); if (d && d.failed) add(v, h("span", {class: "mt-faint", title: "The live outreach status couldn’t load"}, "Unavailable")); else if (!it || !it.ok) add(v, none("Not reported")); else { var o = it.data && it.data.outreach, la = lastNoteAt(o); add(v, o === null ? "Unavailable" : o && o.status ? String(o.status).charAt(0).toUpperCase() + String(o.status).slice(1) : "None recorded"); if (o && (mdy(o.next_step_date) || mdy(la))) v.parentNode.appendChild(h("span", {class: "mt-fact-note"}, mdy(o.next_step_date) ? "Next step " + mdy(o.next_step_date) : "Last note " + mdy(la))); } }
     if (it && it.ok && it.data && it.data.entity_names && it.data.entity_names.length) Owner.setDeeds(m, Owner.deeds.concat(it.data.entity_names.map(function (e) { return e && e.name; }).filter(Boolean)));
   },
   /* the deed list, merged with Owner 360's live entity names: one normaliser, one sort, and the counts follow the list */
@@ -1955,7 +2398,8 @@ var Owner = {
 var WatchPage = {
   el: null, rows: null, filter: "all", snap: null, seq: 0,
   mount: function (el) { WatchPage.el = el; },
-  show: function () {
+  show: function (p) {
+    if (p && p.preset && /^(all|changed|mat|topa)$/.test(p.preset)) WatchPage.filter = p.preset; else if (p) WatchPage.filter = "all";
     var list = Watch.list();
     if (!list.length) { WatchPage.empty(); return; }
     if (!App.ready) { if (App.empty) return emptyIndex(WatchPage.el, "Watchlist"); skeleton(WatchPage.el, "page", "Watchlist"); return; }
@@ -2007,14 +2451,15 @@ var WatchPage = {
     rows.forEach(function (r) { r._ch = WatchPage.changes(r); if (r._ch) ch++; if (r.matDays != null && r.matDays <= 365) m12++; if (r.filings) tp++; });
     var F = {all: function () { return true; }, changed: function (r) { return !!r._ch; }, mat: function (r) { return r.matDays != null && r.matDays <= 365; }, topa: function (r) { return r.filings > 0; }};
     var shown = rows.filter(F[WatchPage.filter] || F.all);
-    var page = h("div", {class: "mt-page"});
+    var page = h("div", {class: "mt-page mt-page--wide"});
     page.appendChild(h("div", {class: "mt-page-head"}, h("div", {class: "mt-page-head-main"}, h("h1", {class: "mt-h1"}, "Watchlist", h("span", {class: "mt-h1-aside"}, int(rows.length) + (rows.length === 1 ? " building" : " buildings"))))));
     var seg = h("div", {class: "mt-seg", role: "radiogroup", "aria-label": "Show"});
     var since = WatchPage.snap ? mdy(etDateOfTs(WatchPage.snap.at)) : null;
     [["all", "All", rows.length], ["changed", "Changed since you looked", ch, since ? "Bold values changed since you last opened the watchlist (" + since + ")" : "Nothing to compare yet: this is your first visit"], ["mat", "Matured or maturing within 12 months", m12], ["topa", "Has a TOPA filing", tp]].forEach(function (s) {
       var on = WatchPage.filter === s[0];
       var b = h("button", {class: "mt-seg-item", type: "button", role: "radio", "aria-checked": on ? "true" : "false", tabindex: on ? "0" : "-1", title: s[3] || null}, s[1], " ", h("span", {class: "mt-seg-n"}, int(s[2])));
-      b.addEventListener("click", function () { WatchPage.filter = s[0]; WatchPage.render(); });
+      /* the view is in the address (critic A8): a link or a reload keeps it */
+      b.addEventListener("click", function () { WatchPage.filter = s[0]; MT.router.go({v: "watch", preset: s[0] === "all" ? undefined : s[0]}, {replace: true}); WatchPage.render(); });
       seg.appendChild(b);
     });
     segKeys(seg);
@@ -2024,31 +2469,39 @@ var WatchPage = {
     var exp = h("button", {class: "mt-btn mt-btn--sm", type: "button"}, ico("download"), "Export " + int(shown.length) + (shown.length === 1 ? " row" : " rows"));
     exp.addEventListener("click", function () { WatchPage.exportCsv(shown); });
     var withCall = shown.filter(function (r) { return r.call; }).length;
-    var cl = h("button", {class: "mt-btn mt-btn--sm", type: "button", title: "One line per person with a phone or email on the " + int(shown.length) + " buildings shown: name, role, phone, email, building, owner and loan maturity", disabled: withCall ? null : true}, ico("phone"), "Export call list");
-    cl.addEventListener("click", function () { Call.exportCsv(shown); });
+    var cl = h("button", {class: "mt-btn mt-btn--sm", type: "button", "aria-haspopup": "menu", "aria-expanded": "false", title: "One line per person with a phone or email, with every building of the " + int(shown.length) + " shown they are on, their role, mailing address and the owner's outreach status", disabled: withCall ? null : true}, ico("phone"), "Export call list");
+    cl.addEventListener("click", function () { if (Menu.owner === cl) { Menu.close(); return; } Call.exportMenu(cl, shown); });
     page.appendChild(h("div", {class: "mt-toolbar"}, seg, h("div", {class: "mt-toolbar-end"}, rh, exp, cl)));
     var t = table([
       {key: "title", label: "Building", sort: function (r) { return r.title; }, cell: function (r) {
-        var note = notes[r.ref];
-        return h("span", null, h("a", {href: href({v: "rec", r: r.open || r.ref}), tabindex: "-1"}, r.title || dispAddr(r.label) || ""),
-          note ? h("span", {class: "mt-ico mt-ico--14 mt-ico-note mt-note-flag", title: "Note: " + note, "aria-label": "Has a note"}) : null,
-          r.how === "missing" ? h("span", {class: "mt-cell-sub"}, h("span", {class: "mt-flag"}, "Not in the current index")) : r.place ? h("span", {class: "mt-cell-sub"}, r.place) : null);
+        var note = notes[r.ref], t = r.title || dispAddr(r.label) || "";
+        return h("span", null, h("span", {class: "mt-trunc", title: t}, h("a", {href: href({v: "rec", r: r.open || r.ref}), tabindex: "-1"}, t),
+          note ? h("span", {class: "mt-ico mt-ico--14 mt-ico-note mt-note-flag", title: "Note: " + note, "aria-label": "Has a note"}) : null),
+          r.how === "missing" ? h("span", {class: "mt-cell-sub"}, h("span", {class: "mt-flag"}, "Not in the current index")) : r.place ? h("span", {class: "mt-cell-sub mt-trunc", title: r.place}, r.place) : null,
+          /* below 1280 px the latest event sits under the building (the column is hidden there) */
+          r.latest ? h("span", {class: "mt-cell-sub mt-trunc mt-narrow-only", title: r.latest.text}, r.latest.text) : null);
       }},
-      {key: "owner", label: "Owner", sort: function (r) { return r.owner; }, cell: function (r) { return r.owner ? h("span", null, h("span", {class: "mt-trunc" + (r._ch && r._ch.owner ? " mt-changed" : ""), title: r.owner}, r.owner), r._ch && r._ch.owner ? h("span", {class: "mt-was"}, "was " + r._ch.owner) : null) : null; }},
+      /* the owner group's page in the Terminal (links.md 5); a deed name with no Owner 360 group stays text */
+      {key: "owner", label: "Owner", sort: function (r) { return r.owner; }, cell: function (r) { return r.owner ? h("span", null, h("span", {class: "mt-trunc" + (r._ch && r._ch.owner ? " mt-changed" : ""), title: r.owner}, r.ownerRef ? link({v: "rec", r: r.ownerRef}, r.owner, "mt-link-quiet", {tabindex: "-1"}) : r.owner), r._ch && r._ch.owner ? h("span", {class: "mt-was", title: "was " + r._ch.owner}, "was " + r._ch.owner) : r.sold ? h("span", {class: "mt-cell-sub mt-trunc", title: "Sold " + mdy(r.sold.date) + " to " + r.sold.buyer}, "Sold " + mdy(r.sold.date) + " to " + r.sold.buyer) : null) : null; }},
       {key: "units", label: "Units", num: true, sort: function (r) { return r.units; }, cell: function (r) { return r.units != null ? int(r.units) : null; }},
       {key: "balance", label: "Loan balance", num: true, sort: function (r) { return r.balance; }, cell: function (r) { return r.balance != null ? h("span", null, h("span", {class: r._ch && r._ch.balance != null ? "mt-changed" : null}, money(r.balance)), r._ch && r._ch.balance != null ? h("span", {class: "mt-was"}, "was " + money(r._ch.balance)) : r.blanket ? h("span", {class: "mt-cell-sub", title: r.blanket.note}, "1 loan, " + r.blanket.n + " parcels") : null) : null; }},
       {key: "mat", label: "Maturity", num: true, firstDir: "asc", sort: matSort, cell: function (r) { return r.mat ? h("span", null, h("span", {class: r._ch && r._ch.mat ? "mt-changed" : null}, matCell(r)), r._ch && r._ch.mat ? h("span", {class: "mt-was"}, "was " + mdy(r._ch.mat)) : null) : null; }},
-      {key: "score", label: "LoanID priority", title: SCORE_TITLE, sort: function (r) { return r.score; }, cell: function (r) { return r.score != null ? [h("span", {class: "mt-score"}, String(r.score)), r.tier ? h("span", {class: "mt-status mt-status--" + r.tier}, TIER[r.tier]) : null] : null; }},
-      {key: "latest", label: "Latest event", title: "The newest dated event in any tool: a filing, listing, sale, recorder filing or past maturity", cls: "is-wrap", sort: function (r) { return r.latest ? r.latest.date : null; }, cell: function (r) {
+      {key: "score", label: "LoanID priority", title: SCORE_TITLE, firstDir: "desc", sort: function (r) { return r.score; }, cell: function (r) { return r.score != null ? [h("span", {class: "mt-score"}, String(r.score)), r.tier ? h("span", {class: "mt-status mt-status--" + r.tier}, TIER[r.tier]) : null] : null; }},
+      {key: "latest", label: "Latest event", title: "The newest dated event in any tool: a filing, listing, sale, recorder filing or past maturity", cls: "is-wrap mt-col-opt", sort: function (r) { return r.latest ? r.latest.date : null; }, cell: function (r) {
         if (!r.latest) return h("span", {class: "mt-faint"}, "No dated events");
         var c = r._ch && r._ch.latest;
-        return h("span", null, h("span", {class: c ? "mt-changed" : r.latest.before ? "mt-faint" : null, title: r.latest.before ? "Before you added this building" : null}, r.latest.text), c ? h("span", {class: "mt-was"}, c === "new" ? "New since " + since : "was " + c) : null);
+        /* the event's own record in its tool, after the words (links.md 5); "near": the tool lists it on the property */
+        /* critic P4: not when the row's own "Open in" button opens that same record */
+        var eb = r.latest.ref && r.latest.ref !== (r.lidRef || r.open) ? toolBtn(r.latest.ref, {quiet: true, shortLabel: TOOL_SHORT[(DRV.parseRef(r.latest.ref) || {}).tool], lead: r.latest.near ? "Open property in " : "Open in ", what: r.latest.text, addr: r.latest.addr, cls: "mt-ev-open"}) : null;
+        return h("span", null, h("span", {class: "mt-ev", dataset: {ref: r.latest.ref || null}}, h("span", {class: "mt-ev-text" + (c ? " mt-changed" : r.latest.before ? " mt-faint" : ""), title: r.latest.before ? "Before you added this building" : r.latest.text}, r.latest.text), eb), c ? h("span", {class: "mt-was"}, c === "new" ? "New since " + since : "was " + c) : null);
       }},
       {key: "at", label: "Added", num: true, cls: "mt-col-wide", sort: function (r) { return r.at; }, cell: function (r) { return r.at ? mdy(etDateOfTs(r.at)) : null; }},
       {key: "note", label: "Note", cls: "mt-col-opt", tdCls: "mt-note-cell mt-col-opt", blank: true, cell: function (r) { return notes[r.ref] ? h("span", {class: "mt-note", title: notes[r.ref]}, notes[r.ref]) : ""; }},
+      /* the watchlist's figures are LoanID's: the building's LoanID property; no LoanID parcel: the record it is kept under */
+      Rec.openCol(function (r) { return r.lidRef ? toolBtn(r.lidRef, {short: true, what: r.title, addr: r.lidAddr}) : r.open ? toolBtn(r.open, {short: true, what: r.title, lead: /^o360p:/.test(r.open) ? "Open building in " : "Open in "}) : null; }),
       {key: "call", label: "Who to call", sr: true, cls: "is-act mt-col-call", blank: true, cell: function (r) { return r.call ? Call.iconBtn(r.open || r.ref, r.title || dispAddr(r.label) || "this building", r.call) : ""; }},
       {key: "act", label: "Actions", sr: true, cls: "is-act", cell: function (r) { return WatchPage.rowMenu(r); }}
-    ], shown, {sortKey: "mat", sortDir: "asc", cls: dens !== "default" ? "mt-table--" + dens : null, open: function (r) { go({v: "rec", r: r.open || r.ref}); }, label: "Watchlist",
+    ], shown, {sortKey: "mat", sortDir: "asc", cls: "mt-table--watch" + (dens !== "default" ? " mt-table--" + dens : ""), open: function (r) { go({v: "rec", r: r.open || r.ref}); }, label: "Watchlist",
       rowHook: function (tr, r) {
         tr.dataset.ref = r.ref;
         var nc = tr.querySelector(".mt-note-cell");
@@ -2076,7 +2529,9 @@ var WatchPage = {
       var td = b.closest("tr") && b.closest("tr").querySelector(".mt-note-cell");
       Menu.open(b, [
         {label: "Open", icon: "building", run: function () { go({v: "rec", r: r.open || r.ref}); }},
-        r.lidRef ? {label: "Open in LoanID", icon: "loanid", run: function () { openInTool(r.lidRef, {fromLabel: "Watchlist"}); }} : null,
+        r.lidRef ? {label: "Open in LoanID", icon: "loanid", run: function () { openInTool(r.lidRef, {addr: r.lidAddr, fromLabel: "Watchlist", anchor: {open: r.lidRef, row: "ref:" + r.ref}, search: r.title}); }} : null,
+        r.ownerRef ? {label: "Open owner in Owner 360", icon: "owner360", run: function () { openInTool(r.ownerRef, {fromLabel: "Watchlist", anchor: {open: r.ownerRef, row: "ref:" + r.ref}}); }} : null,
+        r.ownerRef ? {label: "Open the owner’s page", icon: "owner", run: function () { go({v: "rec", r: r.ownerRef}); }} : null,
         {label: "Edit note", icon: "note", key: "N", run: function () { if (td) WatchPage.editNote(td, r); }},
         "-",
         {label: "Stop watching", icon: "star-on", key: "W", run: function () { Watch.remove(r.ref); }}
@@ -2089,7 +2544,7 @@ var WatchPage = {
     var notes = lsGet("notes", {}) || {};
     var inp = h("input", {type: "text", class: "mt-search-input", value: notes[r.ref] || "", "aria-label": "Note for " + (r.title || ""), maxlength: "300", style: "width:100%;height:28px;border:1px solid var(--mt-line-strong);border-radius:4px;padding:0 6px;font:inherit"});
     clear(td).appendChild(inp);
-    td.classList.remove("mt-col-opt");
+    td.classList.remove("mt-col-opt"); td.classList.add("is-editing");
     inp.focus(); inp.select();
     var done = function (save) {
       if (save) { var v = inp.value.trim(); if (v) notes[r.ref] = v; else delete notes[r.ref]; lsSet("notes", notes); }
@@ -2104,7 +2559,7 @@ var WatchPage = {
        spaces, or that starts with a tab or carriage return, gets a leading apostrophe; then RFC 4180 quoting */
     var esc = csvCell;
     var lines = [["Building", "Place", "Owner", "Units", "Loan balance", "Maturity", "LoanID priority", "Tier", "Latest event", "Note", "Terminal link"].join(",")];
-    rows.forEach(function (r) { lines.push([r.title, r.place, r.owner, r.units, r.balance, r.mat, r.score, r.tier, r.latest ? r.latest.text : "", notes[r.ref] || "", location.origin + location.pathname + href({v: "rec", r: r.open || r.ref})].map(esc).join(",")); });
+    rows.forEach(function (r) { lines.push([r.title, r.place, r.owner, r.units, r.balance, r.mat, r.score, r.tier, r.latest ? r.latest.text : "", notes[r.ref] || "", location.origin + href({v: "rec", r: r.open || r.ref})].map(esc).join(",")); });
     var blob = new Blob([lines.join("\r\n")], {type: "text/csv"});
     var a = h("a", {href: URL.createObjectURL(blob), download: "watchlist-" + etToday() + ".csv"});
     document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
@@ -2127,7 +2582,32 @@ window.addEventListener("keydown", function (e) {
   if (e.key === "E" && e.shiftKey && Views.cur === "today") { e.preventDefault(); Today.markAll(); }
 });
 /* rows for the shortcuts sheet; a row whose name the shell already lists ("Today  Alt 1") is merged into it: "Alt 1 or G then T" */
-MT.keys.extra = (MT.keys.extra || []).concat([["Today", "or", "G", "then", "T"], ["Watchlist", "Alt 7", "or", "G", "then", "W"], ["Move in a list", "J", "K"], ["Open the row", "Enter"], ["Watch or stop watching", "W"], ["Who to call on the row", "C"], ["Mark as seen", "E"], ["Mark all as seen", "Shift E"]]);
+MT.keys.extra = (MT.keys.extra || []).concat([["Today", "or", "G", "then", "T"], ["Watchlist", "Alt 7", "or", "G", "then", "W"], ["Move in a list", "J", "K"], ["Open the row", "Enter"], ["Watch or stop watching", "W"], ["Who to call on the row", "C"], ["Open the row in its tool", "O"], ["Open a search result in its tool", "Shift Enter"], ["Back from a tool", "Esc"], ["Mark as seen", "E"], ["Mark all as seen", "Shift E"]]);
+
+/* ============================================================================================ links between the tools
+   A link inside one framed tool to another of the five opens in the Terminal (shell.js sibling). Owner 360's property
+   drawer has two that cannot land on the building by themselves (links.md 9): "TOPA Tracker" opens TOPA's home page,
+   and "LoanID" carries only an address, which fails when several LoanID records share it. For the property open
+   there, the index names the building's own records: one LoanID parcel at the SAME tier opens by its id; one TOPA
+   filing opens in TOPA; several filings open the building's page in the Terminal at its TOPA filings. */
+MT.frames.resolveLink = function (from, cur, hit) {
+  if (from !== "owner360" || !cur || !cur.prop || !App.ready || !hit) return null;
+  if (hit.tool === "topa" && (hit.target.slug || hit.target.comp)) return null;   /* a link to one TOPA record: as it is */
+  if (hit.tool !== "topa" && !(hit.tool === "loanid" && hit.target.id == null)) return null;
+  return W.call("toolLinks", {ref: "o360p:" + cur.prop}).then(function (r) {
+    App.lastLinkResolve = {from: from, prop: cur.prop, to: hit.tool, r: r};
+    if (!r || !r.ok) return null;
+    if (hit.tool === "loanid") {
+      var mk = hit.target.market, l = (r.lid || []).filter(function (x) { return !mk || x.ref.indexOf("lid:" + mk + ":") === 0; });
+      if (l.length !== 1) return null;
+      var p = DRV.parseRef(l[0].ref); if (!p) return null;
+      return {tool: "loanid", target: Object.assign(p.target, {addr: l[0].addr || hit.target.addr})};
+    }
+    if (r.topa.length === 1) { var p2 = DRV.parseRef(r.topa[0]); return p2 ? {tool: "topa", target: p2.target} : null; }
+    if (r.topa.length > 1 && r.rec) { App.jumpSection = {id: "sec-filings", ref: r.rec, at: now()}; return {route: {v: "rec", r: r.rec}}; }
+    return null;
+  });
+};
 
 /* ============================================================================================ wiring */
 Views.register("today", Today);

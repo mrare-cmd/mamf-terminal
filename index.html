@@ -12,6 +12,9 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Text:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="app.css">
+<!-- colour treatment (one colour per source tool; design/color/README.md): loads after app.css and only overrides it.
+     Switching to another treatment is replacing this one file with design/color/color-a.css or color-c.css. -->
+<link rel="stylesheet" href="color.css">
 <!-- drivers (what the shell knows about each tool) -> shell (global MT) -> names (display normaliser) -> app (native pages; may be absent).
      All deferred: the shell boots on DOMContentLoaded, after app.js has had its chance to register its views. -->
 <script defer src="drivers.js"></script>
@@ -36,19 +39,23 @@
       <span class="mt-ico mt-ico--16 mt-ico-search" aria-hidden="true"></span>
       <span class="mt-sr">Search</span>
       <input class="mt-search-input" id="mt-q" type="search" autocomplete="off" spellcheck="false"
-             placeholder="Search address, owner, lender or filing" aria-controls="mt-search-panel">
+             placeholder="Search address, owner, person or phone" aria-controls="mt-search-panel">
       <kbd class="mt-kbd" id="mt-kbd">Ctrl K</kbd>
       <button class="mt-search-clear" id="mt-search-clear" type="button" aria-label="Clear search" hidden><span class="mt-ico mt-ico--16 mt-ico-close" aria-hidden="true"></span></button>
     </label>
     <div class="mt-search-panel" id="mt-search-panel" role="listbox" hidden></div>
   </div>
   <div class="mt-top-spacer"></div>
-  <!-- tool mode only: which tool, how fresh its data is, reload it, open it on its own -->
+  <!-- tool mode only: back to the page it was opened from, which tool, how fresh its data is, reload it; opening it on
+       its own in a new browser tab is a secondary action in the "More" menu (the Terminal keeps you inside it) -->
   <div class="mt-top-ctx" id="mt-top-ctx" hidden>
-    <a class="mt-btn mt-btn--sm mt-btn--quiet mt-ctx-back" id="mt-ctx-back" href="#" hidden><span class="mt-ico mt-ico--14 mt-ico-arrow-left" aria-hidden="true"></span><span class="mt-ctx-back-text" id="mt-ctx-back-text"></span></a>
+    <a class="mt-btn mt-ctx-back" id="mt-ctx-back" href="#" hidden><span class="mt-ico mt-ico--14 mt-ico-arrow-left" aria-hidden="true"></span><span class="mt-ctx-back-text" id="mt-ctx-back-text"></span></a>
     <span class="mt-fresh" id="mt-fresh"><span class="mt-fresh-tool" id="mt-fresh-tool"></span><span class="mt-fresh-long" id="mt-fresh-long"></span><span class="mt-fresh-state" id="mt-fresh-state"></span></span>
     <button class="mt-btn mt-btn--sm" id="mt-ctx-refresh" type="button"><span class="mt-ico mt-ico-refresh" aria-hidden="true"></span><span class="mt-btn-label">Refresh</span></button>
-    <a class="mt-btn mt-btn--sm mt-btn--quiet mt-ctx-newtab" id="mt-ctx-newtab" href="#" target="_blank" rel="noopener"><span class="mt-ico mt-ico-external" aria-hidden="true"></span><span class="mt-btn-label">Open in new tab</span></a>
+    <button class="mt-btn mt-btn--sm mt-btn--quiet mt-btn--icon" id="mt-ctx-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="mt-ctx-menu" aria-label="More"><span class="mt-ico mt-ico-more" aria-hidden="true"></span></button>
+    <div class="mt-menu mt-ctx-menu" id="mt-ctx-menu" role="menu" hidden>
+      <a class="mt-menu-item mt-ctx-newtab" id="mt-ctx-newtab" role="menuitem" href="#" target="_blank" rel="noopener"><span class="mt-ico mt-ico-external" aria-hidden="true"></span><span class="mt-btn-label" id="mt-ctx-newtab-text">Open on its own in a new browser tab</span></a>
+    </div>
     <span class="mt-top-sep" aria-hidden="true"></span>
   </div>
   <button class="mt-user" id="mt-user" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="mt-user-menu" hidden><span class="mt-avatar" id="mt-avatar"></span></button>
@@ -85,7 +92,9 @@
 
 <div id="mt-stage">
   <div class="mt-stage-wait" id="mt-stage-wait" role="status" hidden><span class="mt-spin" aria-hidden="true"></span><span id="mt-stage-wait-text">Opening</span></div>
-  <div class="mt-stage-note" id="mt-stage-note" role="status" hidden><span id="mt-stage-note-text"></span><a class="mt-btn mt-btn--sm" id="mt-stage-note-newtab" href="#" target="_blank" rel="noopener">Open in new tab</a><button class="mt-btn mt-btn--sm mt-btn--quiet mt-btn--icon" id="mt-stage-note-x" type="button" aria-label="Dismiss"><span class="mt-ico mt-ico--16 mt-ico-close" aria-hidden="true"></span></button></div>
+  <!-- a jump into a tool that could not be confirmed: first the ways that stay in the Terminal (back to the page it came
+       from, or stay in the tool and look there), the standalone tool in a new tab only as the last resort -->
+  <div class="mt-stage-note" id="mt-stage-note" role="status" hidden><span id="mt-stage-note-text"></span><span class="mt-stage-note-acts"><button class="mt-btn mt-btn--sm mt-btn--primary" id="mt-stage-note-back" type="button" hidden></button><button class="mt-btn mt-btn--sm" id="mt-stage-note-stay" type="button">Stay here</button><a class="mt-stage-note-newtab" id="mt-stage-note-newtab" href="#" target="_blank" rel="noopener">Open in a new tab</a></span><button class="mt-btn mt-btn--sm mt-btn--quiet mt-btn--icon" id="mt-stage-note-x" type="button" aria-label="Dismiss"><span class="mt-ico mt-ico--16 mt-ico-close" aria-hidden="true"></span></button></div>
 </div>
 
 <div id="mt-gate" role="dialog" aria-modal="true" aria-labelledby="mt-gate-title" hidden>

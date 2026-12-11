@@ -154,6 +154,7 @@ ul, ol { list-style: none; }
 .mt-ico-marketiq{--mt-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.8 12.4V4.8a1 1 0 0 1 1-1h7.6l7.9 7.9a1.3 1.3 0 0 1 0 1.8l-6.8 6.8a1.3 1.3 0 0 1-1.8 0z'/%3E%3Ccircle cx='8.3' cy='8.3' r='1.5'/%3E%3C/svg%3E")}
 .mt-ico-mamfdeals{--mt-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='15.8' r='4.2'/%3E%3Cpath d='M11 12.8 19.5 4.3M16.3 7.5l2.6 2.6M13.6 10.2l2 2'/%3E%3C/svg%3E")}
 .mt-ico-building{--mt-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 20.5v-16h9v16M14 9.5h5v11M3 20.5h18M8 8h3M8 11.5h3M8 15h3M16.5 13h.01M16.5 16.5h.01'/%3E%3C/svg%3E")}
+.mt-ico-sale{--mt-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 21V3.5M5.5 5.5h13v8.5h-13'/%3E%3Cpath d='M9 9.75h6'/%3E%3C/svg%3E")}   /* a sale: a sign on a post, in any tool (critic P11) */
 .mt-ico-owner{--mt-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='9' r='3.2'/%3E%3Cpath d='M3.5 19.5c.7-3 2.8-4.7 5.5-4.7s4.8 1.7 5.5 4.7M15.5 5.6a3.2 3.2 0 0 1 0 6.4M17.5 14.9c1.6.6 2.6 2 3 4.6'/%3E%3C/svg%3E")}
 .mt-ico-help{--mt-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='8.5'/%3E%3Cpath d='M9.6 9.5a2.5 2.5 0 0 1 4.8.8c0 1.7-2.4 2.2-2.4 3.7'/%3E%3Ccircle cx='12' cy='17' r='.9' fill='black' stroke='none'/%3E%3C/svg%3E")}
 .mt-ico-keyboard{--mt-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='6' width='19' height='12' rx='2'/%3E%3Cpath d='M6.5 10h.01M9.5 10h.01M12.5 10h.01M15.5 10h.01M18 10h.01M8 14h8'/%3E%3C/svg%3E")}
@@ -234,6 +235,8 @@ ul, ol { list-style: none; }
   background: var(--mt-bg); border: 1px solid var(--mt-line-strong); border-radius: var(--mt-r-md);
   box-shadow: var(--mt-float);
 }
+.mt-stage-note-acts { display: flex; align-items: center; gap: var(--mt-s2); flex: none; }
+.mt-stage-note-newtab { font-size: var(--mt-fs-meta); color: var(--mt-text-2); white-space: nowrap; padding: 0 4px; }
 
 /* ------------------------------------------------------------------ top bar
    brand | search (fixed width, never moves between page and tool mode) | spacer | tool context (tool mode) | user */
@@ -378,13 +381,17 @@ mark { background: none; color: inherit; font-weight: 600; }
   border-top: 1px solid var(--mt-line-row); background: var(--mt-bg-subtle);
   font-size: var(--mt-fs-meta); color: var(--mt-text-3);
 }
-.mt-sp-foot span { display: inline-flex; align-items: center; gap: 6px; }
+.mt-sp-foot span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .mt-sp-foot .mt-kbd { height: 18px; min-width: 18px; font-size: 11px; }
 .mt-sp-foot-end { margin-left: auto; }
 
 /* tool context in the top bar (tool mode): back to the page you came from | tool | data date | reload | new tab */
-.mt-top-ctx { display: flex; align-items: center; gap: var(--mt-s2); flex: 0 1 auto; min-width: 0; }
-.mt-ctx-back { flex: 0 1 auto; min-width: 0; max-width: 240px; }
+.mt-top-ctx { position: relative; display: flex; align-items: center; gap: var(--mt-s2); flex: 0 1 auto; min-width: 0; }
+/* "More": the standalone tool in a new browser tab, a secondary action only */
+.mt-ctx-menu { right: 0; top: calc(100% + 10px); min-width: 320px; }
+.mt-ctx-menu .mt-menu-item { white-space: nowrap; }
+.mt-ctx-back { flex: 0 1 auto; min-width: 0; max-width: 260px; }   /* a 32 px secondary button: the way back reads as a control (critic P11) */
+.mt-ctx-back > .mt-ico { color: var(--mt-text-2); }
 .mt-ctx-back .mt-ctx-back-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mt-fresh {
   display: inline-flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0;
@@ -609,12 +616,13 @@ button.mt-avatar:hover { background: var(--mt-line-strong); color: var(--mt-text
 /* on record pages the table header sticks just below the compact sticky record header */
 .mt-record .mt-table th { top: var(--mt-rec-head-h); }
 /* search results page: one column grid for every group, so Units and In line up down the page */
-.mt-results-h { margin: var(--mt-s6) 0 var(--mt-s2); }
+/* a block of its own, whatever a colour treatment does to section titles (they are inline-flex in a band there) */
+h2.mt-results-h { display: flex; align-items: baseline; gap: 4px; margin: var(--mt-s6) 0 var(--mt-s2); }
 .mt-table--results { table-layout: fixed; }
 .mt-table--results th:nth-child(1) { width: 36%; } .mt-table--results th:nth-child(2) { width: 38%; }
 .mt-table--results th:nth-child(3) { width: 9%; } .mt-table--results th:nth-child(4) { width: 17%; }
 .mt-table--results td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mt-results-more { display: inline-block; margin: 6px 0 0 8px; font-size: var(--mt-fs-meta); font-weight: 500; color: var(--mt-accent); }
+.mt-results-more { display: block; width: max-content; margin: 6px 0 0 8px; font-size: var(--mt-fs-meta); font-weight: 500; color: var(--mt-accent); }
 .mt-table td {
   height: 36px; padding: 6px 12px; vertical-align: middle;
   border-bottom: 1px solid var(--mt-line-row);
@@ -983,6 +991,8 @@ a.mt-ref-name:hover { text-decoration-color: currentColor; }
   background: var(--mt-bg); border: 1px solid var(--mt-line-strong); border-radius: var(--mt-r-md);
   box-shadow: var(--mt-float);
 }
+/* a question (sign out, unsaved form) is open: the renewal prompt goes under its backdrop and is inert (critic C6) */
+body:has(> .mt-dialog-backdrop) .mt-renew-panel { z-index: 55; }
 .mt-renew-title { font-weight: 600; }
 .mt-renew-title .mt-num { font-weight: 600; }
 .mt-renew-text { margin-top: var(--mt-s1); color: var(--mt-text-2); }
@@ -1041,7 +1051,9 @@ a.mt-ref-name:hover { text-decoration-color: currentColor; }
 .mt-call-note { margin-left: 4px; font-size: var(--mt-fs-meta); color: var(--mt-text-3); white-space: nowrap; }
 .mt-call-bad { color: var(--mt-text-3); }
 .mt-call-text { white-space: pre-line; }
-.mt-call-src { display: block; font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-text-2); }
+/* one line per source (critic C1): the tool's name (a button into the tool) and the source inside it; the date is the
+   line's title. Nothing wraps; a long source ends in an ellipsis. */
+.mt-call-src { display: block; font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mt-call-src + .mt-call-src { margin-top: 2px; }
 /* copy: a 24 px icon button after each number, address and email; quiet until pointed at */
 .mt-copy {
@@ -1090,9 +1102,6 @@ a.mt-ref-name:hover { text-decoration-color: currentColor; }
 }
 @media (max-width: 1439px) {
   .mt-fresh-tool { display: none; }   /* the active rail item already names the tool */
-  /* "Open in new tab" becomes an icon button (it keeps its title and aria-label); "Refresh" / "Load newer data" keeps its words */
-  .mt-ctx-newtab .mt-btn-label, #mt-ctx-newtab .mt-btn-label { display: none; }
-  .mt-ctx-newtab, #mt-ctx-newtab { width: 28px; padding: 0; }
   .mt-col-wide { display: none; }
   .mt-note-cell .mt-note { max-width: 180px; }
 }
@@ -1133,4 +1142,144 @@ a.mt-ref-name:hover { text-decoration-color: currentColor; }
   #mt-view { overflow: visible; }
   .mt-rec-head { position: static; }
   .mt-table th { position: static; }
+}
+
+/* ------------------------------------------------------------------ watchlist table (critic A1)
+   A fixed grid: the call and actions columns always keep their place on screen, long building and owner names end in an
+   ellipsis (the full name is the title), and below 1280 px "Latest event" moves under the building. */
+.mt-table--watch { table-layout: fixed; }
+.mt-table--watch td { overflow: hidden; text-overflow: ellipsis; }
+.mt-table--watch .mt-trunc, .mt-table--watch td .mt-cell-sub.mt-trunc { max-width: none; }
+.mt-table--watch td .mt-cell-sub, .mt-table--watch .mt-was { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-table--watch .mt-was { display: block; }
+.mt-table--watch th[data-key="owner"] { width: 160px; }
+.mt-table--watch th[data-key="units"] { width: 72px; }
+.mt-table--watch th[data-key="balance"] { width: 116px; }
+.mt-table--watch th[data-key="mat"] { width: 152px; }
+.mt-table--watch th[data-key="score"] { width: 132px; }
+.mt-table--watch th[data-key="latest"] { width: 20%; }
+.mt-table--watch th.is-open[data-key="open"] { width: 116px; }   /* over .mt-table th.is-open (1%, shrink to fit) */
+.mt-table--watch th.is-open, .mt-table--watch td.is-open { padding-left: 6px; padding-right: 6px; text-overflow: clip; }
+/* the watchlist uses the whole width: eleven columns do not fit the 1320 px page (the Building column was squeezed to
+   nothing beside Added and Note) */
+.mt-page--wide { max-width: none; }
+.mt-table--watch th[data-key="at"] { width: 100px; }
+.mt-table--watch th[data-key="note"] { width: 150px; }
+.mt-table--watch th[data-key="call"] { width: 44px; }
+.mt-table--watch th[data-key="act"] { width: 52px; }
+.mt-table--watch .mt-narrow-only, .mt-table--watch td .mt-cell-sub.mt-narrow-only { display: none; }
+/* the two action columns hold one 28-32 px button each: no side padding to push it past the edge, never an ellipsis */
+.mt-table--watch th.mt-col-call, .mt-table--watch td.mt-col-call, .mt-table--watch th.is-act, .mt-table--watch td.is-act { padding-left: 4px; padding-right: 4px; text-overflow: clip; }
+.mt-table--watch td.is-act:last-child { padding-right: 8px; }
+/* the "Open in" column needs the room: below 1800 px Added and Note go (the note icon after the building carries the
+   note; "Edit note" and N still open the field) */
+@media (max-width: 1799px) {
+  .mt-table--watch th[data-key="note"], .mt-table--watch td.mt-note-cell:not(.is-editing), .mt-table--watch th[data-key="at"], .mt-table--watch td.mt-col-wide { display: none; }
+  .mt-table--watch .mt-note-flag { display: inline-block; }
+  .mt-table--watch th[data-key="latest"] { width: 19%; }
+}
+@media (max-width: 1439px) {
+  .mt-table--watch th[data-key="latest"] { width: 16%; }
+  .mt-table--watch th[data-key="owner"] { width: 140px; }
+  .mt-table--watch th[data-key="balance"] { width: 104px; }
+  .mt-table--watch th[data-key="score"] { width: 124px; }
+}
+@media (max-width: 1279px) {
+  .mt-table--watch th[data-key="owner"] { width: 126px; }
+  .mt-table--watch th[data-key="balance"] { width: 100px; }
+  .mt-table--watch th[data-key="mat"] { width: 156px; }
+  .mt-table--watch th[data-key="score"] { width: 124px; }
+  .mt-table--watch th.is-open[data-key="open"] { width: 100px; }
+  .mt-table--watch td .mt-narrow-only, .mt-table--watch td .mt-cell-sub.mt-narrow-only { display: block; }
+}
+/* 1024-1099 px: the Building column kept at 150 px or more beside "Open in" with 50 rows (critic P11: it was 139) */
+@media (max-width: 1099px) {
+  .mt-table--watch th[data-key="owner"] { width: 112px; }
+  .mt-table--watch th[data-key="balance"] { width: 96px; }
+  .mt-table--watch th[data-key="score"] { width: 116px; }
+  .mt-table--watch th[data-key="units"] { width: 64px; }
+}
+/* Who to call: the row a person or phone search pointed at (critic A3) */
+.mt-table--call tbody tr.is-pointed td { background: var(--mt-accent-tint); }
+.mt-table--call tbody tr.is-pointed td:first-child { box-shadow: inset 2px 0 0 var(--mt-accent); }
+
+/* ------------------------------------------------------------------ "Open in <tool>" (DESIGN.md section 15)
+   Every item on a page opens in its own tool, inside the Terminal. The look of .mt-btn--tool[data-tool] (the tool's
+   ink, outline and icon) is site/color.css's; this file only places them. In a table the column header says "Open in"
+   and each button names its tool; in a list row the words are whole ("Open in TOPA Tracker"). A row's buttons are quiet
+   until the row is pointed at, focused or selected, so a long table is not a column of outlines. */
+.mt-tool-link {
+  display: inline; padding: 0; margin: 0; border: 0; background: none; font: inherit; line-height: inherit; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px;
+  text-decoration-color: var(--tc-line, var(--mt-line-strong));   /* a light rule at rest says "this opens something" (critic P7) */
+}
+.mt-tool-link:hover, .mt-tool-link:focus-visible { text-decoration-color: currentColor; }
+.mt-table th.is-open, .mt-table td.is-open { width: 1%; white-space: nowrap; }
+.mt-open-cell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.mt-table td .mt-btn--tool { height: 26px; }
+.mt-table tbody .mt-btn.mt-btn--tool[data-tool], .mt-feed-row .mt-btn.mt-btn--tool[data-tool] { border-color: transparent; background: transparent; }
+.mt-table tbody tr:hover .mt-btn.mt-btn--tool[data-tool], .mt-table tbody tr.is-selected .mt-btn.mt-btn--tool[data-tool], .mt-table tbody tr:focus-within .mt-btn.mt-btn--tool[data-tool],
+.mt-feed-row:hover .mt-btn.mt-btn--tool[data-tool], .mt-feed-row.is-active .mt-btn.mt-btn--tool[data-tool], .mt-feed-row:focus-within .mt-btn.mt-btn--tool[data-tool] {
+  border-color: var(--tc-line, var(--mt-line-strong)); background: var(--mt-bg);
+}
+.mt-table tbody .mt-btn.mt-btn--tool[data-tool]:hover, .mt-feed-row .mt-btn.mt-btn--tool[data-tool]:hover { border-color: var(--tc, var(--mt-accent)); background: var(--tc-1, var(--mt-bg-hover)); }
+/* the head of a record: "Open in" and one button per tool that has this building; gone in the compact header */
+.mt-rec-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: var(--mt-s3); }
+.mt-rec-tools-lab { font-size: var(--mt-fs-meta); color: var(--mt-text-2); margin-right: 2px; }
+.mt-rec-head.is-compact .mt-rec-tools { display: none; }
+.mt-rec-actions .mt-btn.mt-btn--tool[data-tool] { height: 32px; font-size: var(--mt-fs-body); }
+/* one item of several in a section (a parcel, an owner): its name and its own buttons */
+.mt-block-head { display: flex; align-items: center; gap: var(--mt-s3); margin: var(--mt-s4) 0 var(--mt-s2); }
+.mt-block-head .mt-subhead { margin: 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mt-block-acts { display: flex; align-items: center; gap: var(--mt-s2); margin-left: auto; flex: none; }
+.mt-loan:first-of-type > .mt-block-head, .mt-owner:first-of-type > .mt-block-head { margin-top: 0; }
+.mt-section-end .mt-btn--tool { flex: none; }
+/* "In other tools": the record in its tool, at the end of its line; quiet (ink and icon) until the line is pointed at
+   or focused, the same rule as table rows (critic P4) */
+.mt-ref-acts { display: inline-flex; align-items: center; gap: var(--mt-s2); margin-left: auto; flex: none; }
+.mt-ref-line { align-items: center; }
+.mt-ref .mt-btn.mt-btn--tool[data-tool] { border-color: transparent; background: transparent; }
+.mt-ref:hover .mt-btn.mt-btn--tool[data-tool], .mt-ref:focus-within .mt-btn.mt-btn--tool[data-tool] { border-color: var(--tc-line, var(--mt-line-strong)); background: var(--mt-bg); }
+.mt-ref .mt-btn.mt-btn--tool[data-tool]:hover { border-color: var(--tc, var(--mt-accent)); background: var(--tc-1, var(--mt-bg-hover)); }
+/* the reason every line of a tier shares, said once under the tier's first line */
+.mt-links-why { margin: 0 0 6px; font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-text-3); }
+/* Sales "From, open in": the owning tool's button and every other tool's; they wrap inside the cell instead of
+   running past the table's edge (critic P1), and below 1280 px the other tools' buttons are their icon only (the
+   name stays in the label and the tooltip) */
+.mt-table td.mt-col-from { white-space: normal; }
+.mt-table td.mt-col-from .mt-open-cell { flex-wrap: wrap; row-gap: 2px; }
+@media (max-width: 1279px) {
+  .mt-table td.mt-col-from .mt-btn.mt-btn--tool.mt-open-also { width: 28px; padding: 0; gap: 0; font-size: 0; justify-content: center; }
+}
+/* Today: the button sits before the phone and the row menu; the words shorten to the tool's name below 1440 px */
+.mt-feed-row { grid-template-columns: 6px minmax(240px, 1.3fr) minmax(220px, 2fr) 136px 140px 208px 28px 32px; }
+.mt-feed-row .mt-btn--tool { justify-self: start; max-width: 100%; }
+.mt-open-slot { display: block; }
+/* search panel: on the pointed or keyboard row the button takes the place of the source column (same width, so the
+   title does not move); on the other rows it takes no room at all */
+.mt-sp-open { flex: none; display: none; width: 168px; }
+.mt-sp-row:hover .mt-sp-open, .mt-sp-row.is-active .mt-sp-open, .mt-sp-row[aria-selected="true"] .mt-sp-open, .mt-sp-row:focus-within .mt-sp-open { display: inline-flex; }
+.mt-sp-row:hover > .mt-sp-src, .mt-sp-row.is-active > .mt-sp-src, .mt-sp-row[aria-selected="true"] > .mt-sp-src, .mt-sp-row:focus-within > .mt-sp-src { display: none; }
+.mt-sp-foot .mt-kbd + .mt-kbd { margin-left: 2px; }
+/* watchlist: the latest event, and its record in its tool after it */
+.mt-ev { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.mt-ev-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mt-ev-open { flex: none; font-size: var(--mt-fs-meta); }
+
+/* search results page: the fourth column, "In, open in", names each tool once and opens its record (critic P4) */
+.mt-table--results th:nth-child(1) { width: 34%; } .mt-table--results th:nth-child(2) { width: 34%; }
+.mt-table--results th:nth-child(3) { width: 8%; }
+.mt-table--results td.mt-col-in { white-space: normal; }
+/* the contact popover's foot: the building page, and its LoanID property */
+.mt-pop-acts { display: flex; align-items: center; justify-content: space-between; gap: var(--mt-s3); margin-top: var(--mt-s2); }
+.mt-pop-acts .mt-pop-foot { margin-top: 0; }
+/* the record skeleton names no fact (critic C3) */
+.mt-skel--label { width: 72px; height: 10px; margin-top: 3px; }
+.mt-call-addr-more { height: 20px; margin-left: -6px; font-size: var(--mt-fs-meta); }
+@media (max-width: 1439px) {
+  .mt-feed-row { grid-template-columns: 6px minmax(220px, 1.3fr) minmax(200px, 2fr) 136px 140px 124px 28px 32px; }
+  .mt-feed-row .mt-open-lead { display: none; }
+}
+@media (max-width: 1279px) {
+  .mt-feed-row { grid-template-columns: 6px minmax(190px, 1.2fr) minmax(150px, 2fr) 120px 132px 124px 28px 32px; column-gap: var(--mt-s3); }
 }

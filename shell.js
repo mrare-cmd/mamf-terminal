@@ -103,7 +103,7 @@ MT.confirm = function (o) {
   if (confirmOpen) confirmOpen(false);
   return new Promise(function (res) {
     var opener = document.activeElement;
-    var bd = document.createElement("div"); bd.className = "mt-dialog-backdrop"; bd.id = "mt-confirm";
+    var bd = document.createElement("div"); bd.className = "mt-dialog-backdrop" + (gateMode ? " is-over-gate" : ""); bd.id = "mt-confirm";   /* a question about the gate's own choice sits above it */
     var dlg = document.createElement("div"); dlg.className = "mt-dialog mt-dialog--confirm"; dlg.setAttribute("role", "alertdialog"); dlg.setAttribute("aria-modal", "true");
     dlg.setAttribute("aria-labelledby", "mt-confirm-title"); dlg.setAttribute("aria-describedby", "mt-confirm-text");
     var t = document.createElement("h2"); t.className = "mt-dialog-title"; t.id = "mt-confirm-title"; t.textContent = o.title || "";
@@ -113,9 +113,12 @@ MT.confirm = function (o) {
     var no = document.createElement("button"); no.type = "button"; no.className = "mt-btn"; no.id = "mt-confirm-cancel"; no.textContent = o.cancel || "Cancel";
     acts.appendChild(no); acts.appendChild(ok);
     dlg.appendChild(t); dlg.appendChild(p); dlg.appendChild(acts); bd.appendChild(dlg);
+    /* the renewal panel sits under the question's backdrop and takes no clicks or focus while it is open (critic C6) */
+    var rp = document.getElementById("mt-renew"); if (rp) rp.setAttribute("inert", "");
     var done = function (v) {
       if (confirmOpen !== done) return;
       confirmOpen = null; bd.remove();
+      if (rp && !document.querySelector(".mt-dialog-backdrop")) rp.removeAttribute("inert");
       try { if (opener && opener.focus && document.contains(opener)) opener.focus(); } catch (e) {}
       res(v);
     };
@@ -133,7 +136,14 @@ MT.confirm = function (o) {
 };
 
 /* ============================================================================================ AUTH */
-var A = {user: null, token: null, exp: 0, state: "unknown", phase: "ok", checking: null, lastCheck: 0, restores: 0, refusedPresence: null};
+/* epoch: moves on every end of a session (sign-out here or in another tab, a 401, someone else continuing). Every
+   asynchronous /me captures it first and its answer is dropped when it moved, so a late /me can never sign back in a
+   session that has ended (second browser review N1). pendingSwitch: the "someone else signed in" question is open; no
+   token is adopted while it is (N2). */
+var A = {user: null, token: null, exp: 0, state: "unknown", phase: "ok", checking: null, lastCheck: 0, restores: 0, refusedPresence: null, epoch: 0, pendingSwitch: null};
+/* this page's own id, in memory only: a renewal hand-off is taken only by the page that opened the popup (N4). Not in
+   sessionStorage, which a duplicated tab copies. */
+var TAB_ID = nonce().slice(0, 16);
 
 function normExp(x) { x = +x || 0; return x && x < 1e12 ? x * 1000 : x; }   /* the Worker sends ms (W:692) */
 
@@ -161,8 +171,13 @@ function meRetry(token, tries) {
 }
 
 /* Take a token /me accepted. Only ever for the person already signed in here (a renewal) or when nobody is: a token
-   for a DIFFERENT email never becomes a "renew" (arrive() asks first, and the old session is reset in full). */
-function adopt(token, j) {
+   for a DIFFERENT email never becomes a "renew" (arrive() asks first, and the old session is reset in full).
+   src says where the token came from. Only a token this tab was just handed (its own #auth, its own renewal popup, the
+   person's "Continue as") is written to storage; a token read FROM storage (boot, a re-check, another tab) never is:
+   storage may have been emptied by a sign-out while its /me was in flight, and writing it back would sign every tab
+   in again (security check S1). */
+var WRITES = {hash: 1, renew: 1, "switch": 1};
+function adopt(token, j, src) {
   if (A.state === "signed-in" && A.user && emailOf(j) !== emailOf(A.user)) { askSwitch({t: token, j: j}, null, "storage"); return; }
   var first = A.state !== "signed-in", changed = A.token !== token;
   A.token = token;
@@ -172,7 +187,8 @@ function adopt(token, j) {
   A.state = "signed-in";
   A.lastCheck = now();
   A.pendingSwitch = null;
-  if (tokenGet() !== token) tokenPut(token);
+  Frames.setSwitchHold(false, true);
+  if (WRITES[src] === 1 && tokenGet() !== token) tokenPut(token);
   MT.auth.user = A.user;
   renderUser();
   setPhase(true);
@@ -186,16 +202,29 @@ function adopt(token, j) {
 /* a token from somewhere else that /me accepted: the same person renews; nobody signed in here signs in; a different
    person is never adopted silently */
 function arrive(t, j, src) {
+  /* the "someone else signed in" question is open: nothing is adopted until the person answers, whatever asks (a
+     re-check, a storage event, a hand-off: N2). Another new token is asked about instead. */
+  var ps = A.pendingSwitch;
+  if (ps) {
+    /* a signed-out tab that was asking: the person who signed out here signed in again elsewhere; follow them */
+    if (!A.user && src === "storage" && A.lastEmail && emailOf(j) === A.lastEmail) { A.pendingSwitch = null; adopt(t, j, src); return true; }
+    if (t !== ps.next.t && !(A.user && t === A.token)) {
+      if (ps.src === "renew" && src !== "renew") popupDone(false);
+      askSwitch({t: t, j: j}, src === "renew" ? ps.prev : null, src);
+    }
+    return false;
+  }
   if (A.state === "signed-in" && A.user && emailOf(j) !== emailOf(A.user)) {
     askSwitch({t: t, j: j}, src === "renew" ? {t: A.token, j: A.user} : null, src);
     return false;
   }
-  if (gateMode === "switch" && A.pendingSwitch && A.pendingSwitch.next.t !== t && src === "storage") {
-    /* someone else again, while the question is open: ask about the newest */
+  /* a tab that was signed out never signs itself in with a token someone else stored (another tab, or a standalone
+     tool that took a link's #auth=): it asks first */
+  if (src === "storage" && A.state === "signed-out" && !(A.lastEmail && emailOf(j) === A.lastEmail)) {
     askSwitch({t: t, j: j}, null, src);
     return false;
   }
-  adopt(t, j);
+  adopt(t, j, src);
   return true;
 }
 
@@ -240,9 +269,14 @@ function own401(token) {
    the page are dropped. opt.clearKeys removes the person's mt_ keys too; opt.gate / opt.info shape the gate. */
 function endSession(why, msg, opt) {
   opt = opt || {};
+  A.epoch++;   /* every /me still in flight is now stale (N1) */
   var u = A.user, tok = A.token;
+  if (u) A.lastEmail = emailOf(u);   /* the same person signing in again in another tab is followed without a question */
   if (u && tok) MT.emit("auth", {type: "ending", why: why, user: u, token: tok});
   A.token = null; A.user = null; A.exp = 0; A.state = "signed-out"; A.phase = "ok"; A.forcedExpiry = false;
+  if (A.pendingSwitch && A.pendingSwitch.src === "renew") popupDone(false);
+  A.pendingSwitch = null;
+  Frames.setSwitchHold(false, false);
   MT.auth.user = null;
   clearUserCaches();
   Frames.destroyAll();
@@ -264,6 +298,8 @@ function clearPage() {
   var clr = $("mt-search-clear"); if (clr) clr.hidden = true;
   var p = $("mt-search-panel"); if (p) { p.textContent = ""; p.hidden = true; }
   var sb = $("mt-search"); if (sb) sb.classList.remove("is-open");
+  /* a search in the address bar (a phone, an email, a name) does not stay there for the next person (review nit) */
+  try { var rq = new URLSearchParams(location.search); if (rq.has("q") || rq.has("p")) { rq.delete("q"); rq.delete("p"); var rs = rq.toString(); history.replaceState(history.state, "", location.pathname + (rs ? "?" + rs : "")); } } catch (e) {}
   var t = $("mt-toast"); if (t) t.textContent = "";
   Keys.closeSheet();
   if (confirmOpen) confirmOpen(false);
@@ -272,15 +308,21 @@ function clearPage() {
 /* coalesced re-check of the shell's own token; resolves the /me result */
 function check(opt) {
   opt = opt || {};
+  if (A.pendingSwitch) return Promise.resolve({status: "asking"});   /* the question decides, not a re-check (N2) */
   if (A.checking) return A.checking;
-  var t = A.token || tokenGet();
-  A.checking = (opt.retry === false ? me(t) : meRetry(t, opt.tries || 3)).then(function (r) {
-    A.checking = null;
-    if (r.status === "ok") { if (t === A.token || A.state !== "signed-in") arrive(t, r.me, "check"); }
-    else if (r.status === "401") { if (t) own401(t); else if (A.state !== "signed-in") showGate("signin"); }
+  var t = A.token || tokenGet(), ep = A.epoch;
+  var p = A.checking = (opt.retry === false ? me(t) : meRetry(t, opt.tries || 3)).then(function (r) {
+    if (A.checking === p) A.checking = null;
+    if (ep !== A.epoch || A.pendingSwitch) return {status: "stale"};   /* the session ended (or a question opened) meanwhile (N1) */
+    var booting = A.state === "checking" || A.state === "offline-wait";
+    if (r.status === "ok") {
+      /* only this session's own token is confirmed here; a stored token is adopted only while this page boots */
+      if ((t === A.token && A.state === "signed-in") || (booting && tokenGet() === t)) arrive(t, r.me, "check");
+    }
+    else if (r.status === "401") { if (t && (t === A.token || booting)) own401(t); else if (A.state !== "signed-in") showGate("signin"); }
     return r;
   });
-  return A.checking;
+  return p;
 }
 var checkSoonT = null;
 function checkSoon() {
@@ -306,7 +348,7 @@ function signIn() {
 var popupWait = null;
 function renew() {
   var n = nonce();
-  lsPut(RENEW_KEY, {n: n, at: now()});
+  lsPut(RENEW_KEY, {n: n, at: now(), tab: TAB_ID});   /* only this page takes the hand-off (N4) */
   var url = API + "/login?return=" + encodeURIComponent(location.origin + location.pathname.replace(/[^/]*$/, "") + "auth.html?n=" + n);
   var p = null;
   try { p = window.open(url, "mt_auth", "popup,width=520,height=680"); } catch (e) { p = null; }
@@ -323,12 +365,19 @@ function renew() {
 }
 function popupDone(ok) { if (popupWait) { var p = popupWait; popupWait = null; p.done(ok); } }
 /* the popup's token, only with the nonce this browser created for it (one use, 30 minutes) */
+/* Only the page that opened the popup takes it (mt_renew.tab); every other Terminal tab follows through the storage
+   event once that page has stored the token (N4). A sign-out after the renewal started drops it (N1). */
+function signedOutSince(t) { var so = lsJSON(SIGNOUT_KEY); return !!(so && so.at >= t); }
 function takeHandoff() {
   var h = lsJSON(HANDOFF_KEY), want = lsJSON(RENEW_KEY);
   if (!h || !h.t || !want || !want.n || h.n !== want.n || now() - (want.at || 0) > NONCE_TTL) return false;
+  if (want.tab !== TAB_ID) return false;
   lsPut(HANDOFF_KEY, null); lsPut(RENEW_KEY, null);
+  if (A.state !== "signed-in" || signedOutSince(want.at || 0)) { popupDone(false); return false; }
   if (h.t === A.token) { popupDone(true); return true; }
+  var ep = A.epoch, at = h.at || want.at || 0;
   meRetry(h.t, 2).then(function (r) {
+    if (ep !== A.epoch || signedOutSince(at)) { popupDone(false); return; }   /* signed out while /me was in flight */
     if (r.status !== "ok") { popupDone(false); MT.toast("The renewal did not complete. Try Renew sign-in again.", {tone: "error"}); return; }
     if (arrive(h.t, r.me, "renew")) { Frames.authRestored(); popupDone(true); }
   });
@@ -340,8 +389,10 @@ function takeHandoff() {
 function consider(t) {
   if (!t || t === A.token || t === A.considering) return;
   A.considering = t;
+  var ep = A.epoch;
   meRetry(t, 2).then(function (r) {
-    A.considering = null;
+    if (A.considering === t) A.considering = null;
+    if (ep !== A.epoch) return;      /* a session ended meanwhile: this answer is stale (N1) */
     if (tokenGet() !== t) return;   /* already replaced again */
     if (r.status === "ok") { if (arrive(t, r.me, "storage")) { Frames.authRestored(); popupDone(true); } }
     else if (r.status === "401" && A.token && A.state === "signed-in" && A.exp > now()) tokenPut(A.token);   /* a dead token over ours: keep ours */
@@ -351,62 +402,113 @@ function consider(t) {
 /* someone else signed in: never a silent "renew". With `prev` (the renewal popup, or #auth at load, while the old
    token is still the stored one) the person picks either; without it (another tab already replaced the stored token)
    the old session here is reset in full first, then the gate offers the new person or a fresh sign-in. */
+/* Nothing ends before the person answers (N3): when another tab or a standalone tool stored someone else's token, the
+   person signed in here keeps their token in memory, the tools are paused (frozen, their Worker calls held), and the
+   main, focused choice is "Stay signed in as <them>". "Continue as <other>" is the only path that ends this session. */
 function askSwitch(next, prev, src) {
   var nextU = {email: next.j.email || "", name: next.j.name || ""};
-  if (!prev && A.user) endSession("switch", "", {clearKeys: true, keepPending: true, gate: false});
-  A.pendingSwitch = {next: next, prev: prev, src: src};
-  var cur = prev ? prev.j : null;
-  var text = prev
-    ? (src === "renew" ? "The sign-in window signed in " + emailOf(nextU) + ". You are signed in here as " + emailOf(cur) + "."
-                       : "This sign-in is for " + emailOf(nextU) + ". " + emailOf(cur) + " is still signed in on this browser.")
-    : emailOf(nextU) + " signed in to the Greysteel tools in another tab, so the session here was closed.";
+  var cur = prev ? prev.j : A.state === "signed-in" && A.user ? A.user : null;
+  A.pendingSwitch = {next: next, prev: prev, src: src, cur: cur ? {email: cur.email || "", name: cur.name || ""} : null};
+  if (A.user && A.state === "signed-in") Frames.setSwitchHold(true);
+  var text = src === "renew" ? "The sign-in window signed in " + emailOf(nextU) + ". You are signed in here as " + emailOf(cur) + "."
+    : prev ? "This sign-in is for " + emailOf(nextU) + ". " + emailOf(cur) + " is still signed in on this browser."
+    : cur ? emailOf(nextU) + " signed in to the Greysteel tools in another tab or window. You are still signed in here as " + emailOf(cur) + ", and the tools here are paused until you choose."
+    : emailOf(nextU) + " signed in to the Greysteel tools in another tab or window.";
   showGate("switch", "", false, {
     title: prev ? "You signed in as someone else" : "Someone else signed in",
     text: text,
-    btn: "Continue as " + who(nextU),
-    alt: prev ? "Stay signed in as " + who(cur) : "Sign in with another account"
+    btn: cur ? "Stay signed in as " + who(cur) : "Continue as " + who(nextU),
+    alt: cur ? "Continue as " + who(nextU) : "Sign in with another account"
   });
 }
-function switchChoose(useNext) {
+/* the gate's buttons: the main one stays (when someone is signed in here), the other continues as the new person */
+function switchMain() { var ps = A.pendingSwitch; if (!ps) return; if (ps.cur) switchStay(); else switchContinue(); }
+function switchAlt() { var ps = A.pendingSwitch; if (!ps) return; if (ps.cur) switchContinue(); else { A.pendingSwitch = null; signIn(); } }
+function switchContinue(confirmed) {
   var ps = A.pendingSwitch; if (!ps) return;
-  if (useNext) {
-    if (!ps.prev && tokenGet() !== ps.next.t) { A.pendingSwitch = null; hideGate(); showGate("checking"); bootAuth(); return; }   /* replaced again meanwhile */
-    if (ps.prev && A.user) endSession("switch", "", {clearKeys: true, keepPending: true, gate: false});
-    A.pendingSwitch = null;
-    tokenPut(ps.next.t);
-    adopt(ps.next.t, ps.next.j);
-    if (ps.src === "renew") popupDone(true);
-    return;
+  if (ps.src === "storage" && tokenGet() !== ps.next.t) {   /* replaced again (or removed) meanwhile */
+    if (A.user && A.state === "signed-in" && (!tokenGet() || tokenGet() === A.token)) { switchStay(); return; }
+    A.pendingSwitch = null; Frames.setSwitchHold(false, false); hideGate(); showGate("checking"); bootAuth(); return;
+  }
+  /* ending this session closes every tool: unsaved typing in one is named and asked about first (security check S4) */
+  if (A.user && !confirmed) {
+    var lost = Frames.busyTexts();
+    if (lost.length) {
+      MT.confirm({title: "Discard what you typed?", text: lost.join(" ") + " Continuing as " + who(ps.next.j) + " closes the tools here and it is lost.",
+        ok: "Discard and continue", cancel: "Go back", danger: true}).then(function (ok) { if (ok && A.pendingSwitch === ps) switchContinue(true); });
+      return;
+    }
   }
   A.pendingSwitch = null;
-  if (!ps.prev) { signIn(); return; }
-  /* stay: the new token is dropped (it never reached hap_session) */
-  if (A.user) { hideGate(); setPhase(true); popupDone(false); }
-  else adopt(ps.prev.t, ps.prev.j);
+  if (A.user) endSession("switch", "", {clearKeys: true, keepPending: true, gate: false});
+  tokenPut(ps.next.t);
+  adopt(ps.next.t, ps.next.j, "switch");
+  if (ps.src === "renew") popupDone(true);
 }
+function switchStay(quiet) {
+  var ps = A.pendingSwitch; if (!ps) return;
+  A.pendingSwitch = null;
+  if (ps.src === "renew" || (ps.src === "storage" && A.user && A.token)) {
+    /* a renewal popup's token never reached hap_session; a token another tab stored is replaced by ours again */
+    if (ps.src === "storage" && tokenGet() !== A.token) tokenPut(A.token);
+    Frames.setSwitchHold(false, true);
+    hideGate(); setPhase(true);
+    if (ps.src === "renew") popupDone(false);
+    else if (!quiet) MT.emit("auth", {type: "renew", user: A.user, stay: true});
+    return;
+  }
+  /* #auth at load: the session already on this browser, if it is still the stored one (never written back, S1) */
+  if (ps.prev && tokenGet() === ps.prev.t) { adopt(ps.prev.t, ps.prev.j, "stay"); return; }
+  hideGate(); showGate("signin");
+}
+function switchChoose(useNext) { if (useNext) switchContinue(); else switchStay(); }
 
 /* Guardian, part 2 (part 1 is the per-frame Storage patch in Frames.install). A removal that reaches us as a storage
    event was not stopped by a patch: a frame document of THIS tab that had not been patched yet (put back after /me
    says the token is still good), or another tab. A removal from another tab is never written back: a deliberate
    sign-out (SIGNOUT_KEY / BroadcastChannel) ends the session here at once; any other removal ends it unless the token
    comes back within 2.5 s (another Terminal tab putting back what its own unpatched frame removed). */
+/* Security check S2: a removal is a sign-out only when it removed OUR token and nobody else's token was seen just
+   before. A tool in another tab that took a bad #auth= from a link writes that token, fails its /me, and removes the
+   key: by then the key may hold ours again (consider() put it back), so a stranger's token seen in the last 15 s means
+   ours goes back instead. The deliberate sign-out (SIGNOUT_KEY / BroadcastChannel) is unchanged. */
+var STRANGER_MS = 15000;
 function onStorage(e) {
   if (e.storageArea !== localStorage) return;
   if (e.key === HANDOFF_KEY) { if (e.newValue) takeHandoff(); return; }
   if (e.key === SIGNOUT_KEY) { if (e.newValue) otherTabSignedOut(); return; }
   if (e.key !== TKEY && e.key !== null) return;
-  var nv = e.key === null ? null : e.newValue;
+  var nv = e.key === null ? null : e.newValue, ov = e.key === null ? null : e.oldValue;
+  if (nv && nv !== A.token) A.stranger = {t: nv, at: now()};
+  /* our own token is back in storage while we were asking about someone else's: that question has answered itself */
+  if (nv && A.pendingSwitch && A.pendingSwitch.src === "storage" && A.user && nv === A.token) { switchStay(true); return; }
   if (nv) { consider(nv); return; }
+  /* the token we were asked about (with nobody signed in here) is gone again: back to the plain sign-in gate */
+  if (A.pendingSwitch && !A.user && A.pendingSwitch.src === "storage") { A.pendingSwitch = null; showGate("signin"); return; }
   if (!A.token || A.state !== "signed-in") return;
-  var t = A.token;
-  if (!Frames.ownRemoval(e.url)) { removedElsewhere(t); return; }
+  var t = A.token, ep = A.epoch;
+  /* someone else's token (or a dead one) was removed, not ours: ours goes back; a question about it is answered Stay */
+  if (ov && ov !== t) { putOursBack(ov); return; }
+  if (!Frames.ownRemoval(e.url)) {
+    if (A.stranger && now() - A.stranger.at < STRANGER_MS) { putOursBack(null); return; }
+    removedElsewhere(t); return;
+  }
   meRetry(t, 3).then(function (r) {
+    if (ep !== A.epoch) return;   /* the session ended while /me was in flight: never write the token back (N1) */
     if (r.status === "401") { own401(t); return; }
     if (A.token !== t || A.exp <= now()) return;   /* ok, or unreachable with an unexpired token: no evidence it is bad */
     if (tokenGet() === null) tokenPut(t);
     A.restores++;
     MT.emit("guard", {kind: "restore", fromFrame: true, url: e.url});
   });
+}
+function putOursBack(ov) {
+  if (A.state !== "signed-in" || !A.token) return;
+  if (tokenGet() === null) tokenPut(A.token);   /* another token stored meanwhile is handled by its own storage event */
+  A.restores++;
+  MT.emit("guard", {kind: "restore", otherTab: true});
+  var ps = A.pendingSwitch;
+  if (ov && ps && ps.src === "storage" && A.user && ps.next.t === ov) switchStay(true);
 }
 function removedElsewhere(t) {
   var t0 = now();
@@ -415,14 +517,24 @@ function removedElsewhere(t) {
     var cur = tokenGet();
     if (cur === t) return;                         /* put back by the tab whose frame removed it */
     if (cur) { consider(cur); return; }            /* replaced: that is a sign-in, handled there */
+    if (A.stranger && now() - A.stranger.at < STRANGER_MS) { putOursBack(null); return; }
     if (now() - t0 < 2500) { setTimeout(look, 250); return; }
-    otherTabSignedOut();
+    otherTabSignedOut(true);
   })();
 }
-function otherTabSignedOut() {
-  if (!A.user && !A.pendingSwitch) return;
-  if (!A.user) { A.pendingSwitch = null; showGate("signin", "You signed out in another tab.", true); return; }
-  endSession("other", "You signed out in another tab.", {clearKeys: true, info: true});
+/* bare: our token was removed by another tab without the deliberate sign-out signal (a standalone tool's own sign-out):
+   the session ends here too, but what exists only in this browser (private notes, unsent watchlist changes) is kept */
+function otherTabSignedOut(bare) {
+  A.epoch++;   /* also in a tab that is still starting: its /me in flight must not sign anyone in after this (S1) */
+  var msg = bare ? "You were signed out in another tab or window." : "You signed out in another tab.";
+  if (!A.user) {
+    var wasAsking = !!A.pendingSwitch, booting = A.state === "checking" || A.state === "offline-wait";
+    A.pendingSwitch = null;
+    if (booting) { A.state = "signed-out"; document.body.classList.add("mt-signed-out"); }
+    if (wasAsking || booting) showGate("signin", msg, true);
+    return;
+  }
+  endSession("other", msg, {clearKeys: true, keepPending: !!bare, info: true});
 }
 
 /* a deliberate sign-out: every Terminal tab ends its session (the signal goes out BEFORE the token is removed, so no
@@ -454,7 +566,7 @@ function setPhase(force) {
   document.body.classList.toggle("mt-expired", p === "expired");
   Frames.setAuthHold(p === "hold" || p === "expired");
   renewPanel(p);
-  if (p === "expired") showGate("expired");
+  if (p === "expired" && gateMode !== "switch") showGate("expired");
   MT.emit("auth", {type: "phase", phase: p});
 }
 /* the floating renewal prompt (.mt-renew-panel): offered at "soon" (can be put off), again at "hold" (tools paused) */
@@ -504,7 +616,7 @@ MT.auth = {
   beforeSignOut: null,   /* app.js: () => a sentence to confirm before a deliberate sign-out, or null */
   check: check,
   on: function (fn) { return MT.on("auth", fn); },
-  _stats: function () { return {state: A.state, phase: A.phase, exp: A.exp, restores: A.restores, hasToken: !!tokenGet(), tokenIsOurs: !!A.token && tokenGet() === A.token, email: emailOf(A.user), switching: !!A.pendingSwitch, gate: gateMode}; },
+  _stats: function () { return {state: A.state, phase: A.phase, exp: A.exp, restores: A.restores, hasToken: !!tokenGet(), tokenIsOurs: !!A.token && tokenGet() === A.token, email: emailOf(A.user), switching: !!A.pendingSwitch, gate: gateMode, epoch: A.epoch, holding: Frames.switchHeld(), tab: TAB_ID}; },
   _switch: switchChoose   /* test hook: the gate's two buttons */
 };
 
@@ -564,7 +676,7 @@ function hideGate() {
   document.body.classList.remove("mt-gated");
 }
 function gateClick() {
-  if (gateMode === "switch") switchChoose(true);
+  if (gateMode === "switch") switchMain();
   else if (gateMode === "expired") renew();
   else if (gateMode === "offline") { showGate("checking"); bootAuth(); }
   else signIn();
@@ -592,6 +704,17 @@ function toggleUserMenu(open) {
   m.hidden = !o;
   if (b) b.setAttribute("aria-expanded", String(o));
   document.body.classList.toggle("mt-user-open", o);
+  if (o) ctxMenu(false);
+}
+/* the tool bar's "More" menu (#mt-ctx-more / #mt-ctx-menu) */
+function ctxMenu(open) {
+  var m = $("mt-ctx-menu"), b = $("mt-ctx-more"); if (!m) return;
+  var o = open == null ? m.hidden : open;
+  if (o === !m.hidden) return;
+  if (o) { Ctx.href(); toggleUserMenu(false); }
+  m.hidden = !o;
+  if (b) b.setAttribute("aria-expanded", String(o));
+  if (o) { var it = m.querySelector(".mt-menu-item"); if (it) it.focus(); }
 }
 
 /* ============================================================================================ FRAMES */
@@ -599,13 +722,24 @@ var Frames = (function () {
   var R = Object.create(null);   /* tool -> record (no prototype: a tool name from a route is never an inherited key) */
   var active = null;     /* tool shown in the stage, or null while a native view is shown */
   var watchIv = null, hotT = null;
+  /* "someone else signed in" is being asked (N3): every frame is frozen and its Worker calls wait for the answer; on
+     Stay they go out with this session's token, on Continue the frames are gone */
+  var switchHold = false, switchWaiters = [];
+  function setSwitchHold(on, stay) {
+    on = !!on;
+    if (on === switchHold) return;
+    switchHold = on;
+    Object.keys(R).forEach(function (k) { R[k].switchHold = on; applyFrozen(R[k]); });
+    if (!on) switchWaiters.splice(0).forEach(function (f) { try { f(!!stay); } catch (e) {} });
+  }
+  function switchDecided() { return new Promise(function (res) { switchWaiters.push(res); }); }
 
   function stage() { return $("mt-stage"); }
 
   function newRec(tool) {
     return {
       tool: tool, d: DRV.tool(tool), el: null, w: null, doc: null, created: now(), docs: 0, docAt: 0,
-      hidden: false, hiddenAt: now(), authHold: false, thaw: false, frozen: false, frozenSince: 0,
+      hidden: false, hiddenAt: now(), authHold: false, switchHold: switchHold, thaw: false, frozen: false, frozenSince: 0,
       gen: 0, queue: Promise.resolve(), hotUntil: 0,
       manifests: {}, firstManifest: {}, held: {manifest: 0, presence: 0}, leaks: [], leakCount: 0, sent: 0, blocked: 0, meRescued: 0,
       gateSince: 0, recoveries: [], recovering: false, readyAt: 0, state: "loading", lastErr: null, snapBusy: 0, snapAt: 0
@@ -655,6 +789,14 @@ var Frames = (function () {
     rec.cssPending = true; injectCss(rec);
     w.addEventListener("keydown", Keys.capture, true);
     w.addEventListener("click", function (e) { frameClick(rec, e); }, true);
+    guardOpen(rec, w);
+    /* Esc inside the tool goes back to the page the tool was opened from, unless the tool itself has something open
+       that Esc closes first (a drawer, a modal, a field being typed in), read BEFORE the tool's own handler runs */
+    w.addEventListener("keydown", function (e) { if (e.key === "Escape") { var o = true; try { o = !rec.d.overlay || rec.d.overlay(w); } catch (x) {} rec.escOverlay = o; } }, true);
+    w.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape" || e.defaultPrevented || rec.escOverlay || confirmOpen || gateMode) return;
+      if (active === rec.tool && Ctx.back && Ctx.back.tool === rec.tool) { e.preventDefault(); Ctx.goBack(); }
+    });
     w.addEventListener("popstate", function () { framePop(rec); });
     w.addEventListener("hashchange", function () { framePop(rec); });
     w.addEventListener("pagehide", function () { hot(rec, 8000); });
@@ -719,6 +861,19 @@ var Frames = (function () {
     var g = function (input, init) {
       var url; try { url = new URL(typeof input === "string" ? input : (input && input.url) || String(input), w.location.href); } catch (e) { return of.apply(w, arguments); }
       if (url.href.indexOf(API + "/") !== 0 || (url.origin === location.origin && !WORKER_PATH.test(url.pathname))) return of.apply(w, arguments);
+      if (switchHold) {
+        /* held until the person answers "someone else signed in"; a token the tool read from storage meanwhile (the
+           other person's) is replaced by this session's on Stay */
+        return switchDecided().then(function (stay) {
+          if (!stay || R[rec.tool] !== rec) throw new w.TypeError("The session in this tab ended");
+          var init2 = init;
+          try {
+            var H = new w.Headers((init && init.headers) || (typeof input === "object" && input && input.headers) || {}), au = H.get("Authorization");
+            if (au && A.token && au !== "Bearer " + A.token) { H.set("Authorization", "Bearer " + A.token); init2 = Object.assign({}, init || {}, {headers: H}); }
+          } catch (e) {}
+          return g(input, init2);
+        });
+      }
       var path = url.pathname, q = url.search;
       rec.sent++;
       if (rec.frozen) {
@@ -739,7 +894,7 @@ var Frames = (function () {
         p.then(function (r) { if (r.ok) r.clone().text().then(function (t) { rec.manifests[path] = t; if (!rec.firstManifest[path]) rec.firstManifest[path] = t; }, function () {}); }, function () {});
       }
       if (url.origin + url.pathname === API + "/me") {
-        var auth = ""; try { auth = (init && init.headers && (init.headers.Authorization || init.headers.authorization)) || ""; } catch (e) {}
+        var auth = ""; try { auth = (init && init.headers ? new w.Headers(init.headers).get("Authorization") : "") || ""; } catch (e) {}
         var rescue = function () {
           if (A.state === "signed-in" && A.user && auth === "Bearer " + A.token && A.exp > now()) {
             rec.meRescued++;
@@ -767,7 +922,7 @@ var Frames = (function () {
     } catch (e) { console.warn("freeze install", rec.tool, e); }
   }
   function applyFrozen(rec) {
-    var f = !rec.thaw && (rec.hidden || rec.authHold);
+    var f = !rec.thaw && (rec.hidden || rec.authHold || rec.switchHold);
     if (f === rec.frozen) return;
     rec.frozen = f;
     rec.frozenSince = f ? now() : 0;
@@ -777,7 +932,7 @@ var Frames = (function () {
   /* -------------------------------------------------------- clicks, history, keys inside frames */
   function frameClick(rec, e) {
     closeSearch();
-    toggleUserMenu(false);
+    toggleUserMenu(false); ctxMenu(false);
     var t = e.target;
     if (!t || !t.closest) return;
     var d = rec.d;
@@ -789,14 +944,46 @@ var Frames = (function () {
     var u; try { u = new URL(a.getAttribute("href"), rec.w.location.href); } catch (x) { return; }
     var hit = DRV.matchUrl(u, location.origin);
     if (hit && hit.tool !== rec.tool) {
+      /* a link to another of the five tools (with or without target=_blank) opens it in its frame here, never in a new
+         tab; the back link comes along (links.md 9, 12b) */
       e.preventDefault(); e.stopImmediatePropagation();
-      open(hit.tool, hit.target);
+      sibling(rec, hit);
       return;
     }
     if (!hit && u.origin === location.origin && u.pathname === location.pathname) {
       e.preventDefault(); e.stopImmediatePropagation();
       Router.go(Router.parse(u.search));
     }
+  }
+  /* tool A opened tool B (a link, or window.open from its script): B shows the way back. A back link that pointed at A
+     now belongs to B (back to the page A was opened from); without one, B's back link returns to A as it is now.
+     MT.frames.resolveLink (app.js) may name a better target from the index: Owner 360's TOPA button points at TOPA's
+     home page and its LoanID button carries only an address (O:3296-3297); the open property's own records are known. */
+  function sibling(rec, hit) {
+    var src = null; try { src = rec.w ? rec.d.current(rec.w, rec) : null; } catch (e) {}
+    if (Ctx.back && Ctx.back.tool === rec.tool) Ctx.back.tool = hit.tool;
+    else Ctx.back = {tool: hit.tool, label: rec.d.name, route: {v: "tool", t: rec.tool, r: src && src.ref ? src.ref : ""}, scroll: 0};
+    var r = null; try { r = MT.frames.resolveLink ? MT.frames.resolveLink(rec.tool, src, hit) : null; } catch (e) {}
+    MT.emit("frame", {type: "sibling", from: rec.tool, to: hit.tool, target: hit.target});
+    return Promise.resolve(r).then(function (x) {
+      if (x && x.route) { Ctx.back = null; return Router.go(x.route); }
+      var h = x && x.tool && DRV.tool(x.tool) ? x : hit;
+      if (Ctx.back && Ctx.back.tool !== h.tool) Ctx.back.tool = h.tool;
+      return open(h.tool, h.target);
+    }, function () { return open(hit.tool, hit.target); });
+  }
+  /* window.open from a tool's own script to another of the five tools: the same as a click on such a link */
+  function guardOpen(rec, w) {
+    var wo; try { wo = w.open; } catch (e) { return; }
+    if (!wo || wo.__mt) return;
+    var g = function (url) {
+      var u = null; try { u = url != null ? new URL(String(url), w.location.href) : null; } catch (e) {}
+      var hit = u ? DRV.matchUrl(u, location.origin) : null;
+      if (hit && hit.tool !== rec.tool) { sibling(rec, hit); return null; }
+      return wo.apply(w, arguments);
+    };
+    g.__mt = true;
+    try { w.open = g; } catch (e) {}
   }
   /* a Back/Forward step that lands on a frame's own entry (e.g. MAMF Deals nav links push hash entries) fires in that
      frame; if it is not the visible one, bring it forward */
@@ -856,6 +1043,16 @@ var Frames = (function () {
   function busy(rec) {
     var b = false; try { b = rec.d.busy(rec.w); } catch (e) {}
     return b || rec.snapBusy > 0 || now() - rec.snapAt < 1500;
+  }
+  /* what would be lost if every frame went now: one sentence per tool with unsaved typing (S4) */
+  function busyTexts() {
+    var out = [];
+    Object.keys(R).forEach(function (k) {
+      var rec = R[k]; if (!rec.w || !busy(rec)) return;
+      var bt = null; try { bt = rec.d.busyText ? rec.d.busyText(rec.w) : null; } catch (e) {}
+      out.push(bt || rec.d.name + " has a form open that is not saved yet.");
+    });
+    return out;
   }
 
   function setActive(tool) {
@@ -1027,8 +1224,10 @@ var Frames = (function () {
       if (R[tool] && R[tool].gen !== g0 && !res.ok) res = {ok: false, how: "superseded", note: "a newer open replaced this one"};
       MT.emit("frame", {type: "open", tool: tool, target: t, result: res});
       if (!res.ok && res.how === "failed" && active === tool) {
-        note("Couldn't open that in " + d.name + ". " + (res.note ? res.note + ". " : "") + "Search for it there, or open it in a new tab.", location.origin + d.url(t));
+        note("Couldn't open that in " + d.name + ". " + (res.note ? res.note.replace(/\.?$/, ". ") : "") + "Search for it in " + d.name + ", or go back.", location.origin + d.url(t), tool);
       } else if (res.ok && active === tool) note(null);
+      /* after the tool shows the record: the driver's finishing step (Owner 360 puts the cursor in the team note box) */
+      if (res.ok && R[tool] && R[tool].w && d.after) { try { d.after(R[tool].w, t); } catch (e) {} }
       return res;
     });
   }
@@ -1143,12 +1342,17 @@ var Frames = (function () {
     p.hidden = !on;
     if (on) $("mt-stage-wait-text").textContent = "Opening " + rec.d.name;
   }
-  /* .mt-stage-note: a jump into a tool that could not be confirmed, with the way out */
-  function note(text, href) {
+  /* .mt-stage-note: a jump into a tool that could not be confirmed, with the ways out: back to the page it came from
+     (the main button, when there is one), stay in the tool, and only then the standalone tool in a new tab */
+  function note(text, href, tool) {
     var n = $("mt-stage-note"); if (!n) return;
     if (!text) { n.hidden = true; return; }
     $("mt-stage-note-text").textContent = text;
+    var bk = $("mt-stage-note-back"), on = !!(Ctx.back && Ctx.back.tool === tool);
+    if (bk) { bk.hidden = !on; bk.textContent = on ? "Back to " + Ctx.back.label : ""; }
+    var st = $("mt-stage-note-stay"); if (st) { st.textContent = "Stay in " + (DRV.tool(tool) ? DRV.tool(tool).name : "the tool"); st.classList.toggle("mt-btn--primary", !on); }
     var a = $("mt-stage-note-newtab"); a.href = href || "#"; a.hidden = !href;
+    if (href && DRV.tool(tool)) { a.title = "Open " + DRV.tool(tool).name + " on its own in a new browser tab"; }
     n.hidden = false;
   }
   function setRail(tool, st) { Rail.state(tool, st); }
@@ -1159,7 +1363,7 @@ var Frames = (function () {
     var cur = null, url = null; try { cur = r.w ? r.d.current(r.w, r) : null; } catch (e) {}
     try { url = r.w ? r.w.location.href : null; } catch (e) {}
     return {
-      exists: true, mode: CFG.tools[tool], state: r.state, visible: active === tool && !r.hidden, frozen: r.frozen, authHold: r.authHold,
+      exists: true, mode: CFG.tools[tool], state: r.state, visible: active === tool && !r.hidden, frozen: r.frozen, authHold: r.authHold, switchHold: r.switchHold,
       docs: r.docs, sent: r.sent, held: Object.assign({}, r.held), leakCount: r.leakCount, leaks: r.leaks.slice(-10), blocked: r.blocked,
       meRescued: r.meRescued, recoveries: r.recoveries.length, busy: busy(r), url: url, current: cur, readyAt: r.readyAt, created: r.created
     };
@@ -1168,7 +1372,7 @@ var Frames = (function () {
   return {
     open: open, show: show, hideAll: hideAll, destroy: destroy, destroyAll: destroyAll,
     active: function () { return active; }, status: status, records: function () { return R; },
-    setAuthHold: setAuthHold, authRestored: authRestored, tick: tick, ownRemoval: ownRemoval, reload: function (tool) { if (R[tool]) reloadRec(R[tool]); },
+    setAuthHold: setAuthHold, setSwitchHold: setSwitchHold, switchHeld: function () { return switchHold; }, busyTexts: busyTexts, authRestored: authRestored, tick: tick, ownRemoval: ownRemoval, reload: function (tool) { if (R[tool]) reloadRec(R[tool]); },
     current: function (tool) { var r = R[tool || active]; try { return r && r.w ? r.d.current(r.w, r) : null; } catch (e) { return null; } },
     _thaw: function (tool, on) { var r = R[tool]; if (r) { r.thaw = !!on; applyFrozen(r); } }   /* test hook: measure a hidden frame unfrozen */
   };
@@ -1212,8 +1416,10 @@ var Ctx = {
     var rb = $("mt-ctx-refresh"), lab = rb && rb.querySelector(".mt-btn-label");
     if (lab) lab.textContent = behind ? "Load newer data" : "Refresh";
     if (rb) rb.title = "Reload " + d.name + (behind ? " with the newest data" : "");
-    var nt = $("mt-ctx-newtab");
-    nt.title = "Open " + d.name + " in a new browser tab"; nt.setAttribute("aria-label", "Open " + d.name + " in a new tab");
+    var nt = $("mt-ctx-newtab"), ntt = $("mt-ctx-newtab-text");
+    if (ntt) ntt.textContent = "Open " + d.name + " on its own in a new browser tab";
+    if (nt) nt.removeAttribute("title");
+    var mo = $("mt-ctx-more"); if (mo) mo.title = "More for " + d.name;
     var bk = $("mt-ctx-back");
     if (bk) {
       var on = !!(Ctx.back && Ctx.back.tool === tool);
@@ -1227,14 +1433,16 @@ var Ctx = {
     Ctx.href();
   },
   setBack: function (tool, from) {
-    Ctx.back = from && from.label && from.route ? {tool: tool, label: String(from.label), route: from.route, scroll: from.scroll || 0} : null;
+    Ctx.back = from && from.label && from.route ? {tool: tool, label: String(from.label), route: from.route, scroll: from.scroll || 0, anchor: from.anchor || null} : null;
     Ctx.render();
   },
+  /* back to the page the tool was opened from: a step back through this tab's history when that is where it was (so the
+     browser's own Back afterwards does not land in the tool again), else that page in place of this entry */
   goBack: function () {
     var b = Ctx.back; if (!b) return false;
     Ctx.back = null;
     MT.emit("back", b);
-    Router.go(b.route);
+    Router.back(b.route);
     return true;
   },
   href: function () {
@@ -1293,8 +1501,8 @@ var Keys = {
     }
     if (c) { e.preventDefault(); e.stopImmediatePropagation(); Keys.run(c); return; }
     if (e.key === "Escape") {
-      var menuOpen = $("mt-user-menu") && !$("mt-user-menu").hidden, sheet = !!$("mt-keys-sheet");
-      toggleUserMenu(false); Keys.closeSheet();
+      var menuOpen = ($("mt-user-menu") && !$("mt-user-menu").hidden) || ($("mt-ctx-menu") && !$("mt-ctx-menu").hidden), sheet = !!$("mt-keys-sheet");
+      toggleUserMenu(false); ctxMenu(false); Keys.closeSheet();
       /* tool mode: Esc in the Terminal's own top bar returns to the page the tool was opened from */
       var ae = document.activeElement;
       if (!menuOpen && !sheet && Frames.active() && Ctx.back && !gateMode &&
@@ -1323,7 +1531,8 @@ var Keys = {
     rows = rows.concat([["Help and these shortcuts", "?"], ["Close", "Esc"]]);
     var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); };
     var key = function (k) { return k === "or" || k === "then" ? '<span class="mt-keys-word">' + k + "</span>" : '<kbd class="mt-kbd">' + esc(k) + "</kbd>"; };
-    var tools = DRV.order.map(function (k) { return "<dt>" + esc(DRV.tools[k].name) + "</dt><dd>" + esc(DRV.tools[k].blurb || "") + "</dd>"; }).join("");
+    /* each tool named in its own colour with its icon (site/color.css), as everywhere else in the Terminal */
+    var tools = DRV.order.map(function (k) { return '<dt><span class="mt-tool-name" data-tool="' + esc(k) + '">' + esc(DRV.tools[k].name) + "</span></dt><dd>" + esc(DRV.tools[k].blurb || "") + "</dd>"; }).join("");
     var help = opt.keysOnly ? "" :
       '<h3 class="mt-dialog-sub">The five tools</h3><dl class="mt-help-tools">' + tools + "</dl>" +
       '<h3 class="mt-dialog-sub">Reading the pages</h3><ul class="mt-help-list">' +
@@ -1332,7 +1541,9 @@ var Keys = {
       "<li>“Not reported” means the tool has no value for it. It is not zero.</li>" +
       "<li>Unit counts differ between tools because each counts something different (a parcel, a complex, a filing). They are never added up.</li>" +
       "<li>“Possibly related” records are nearby or similar, never merged. Open them to check.</li>" +
-      "<li>A figure looks wrong? Open the record in its tool (“Open in tool”) and correct it there; the Terminal picks it up at the next daily rebuild.</li></ul>";
+      "<li>Each colour is one tool, everywhere: the rail, a section’s band, a fact’s icon, a source’s name and its “Open in” button. The Terminal’s own sections (Who to call, In other tools) are grey.</li>" +
+      "<li>“Open in LoanID” (and each tool’s button) opens that very record in the tool, here in the Terminal; the bar above the tool leads back. “Open property in LoanID” lands on the property that lists the item.</li>" +
+      "<li>A figure looks wrong? Open the record in its tool and correct it there; the Terminal shows the change after its next update (every 30 minutes on weekdays).</li></ul>";
     var bd = document.createElement("div"); bd.className = "mt-dialog-backdrop"; bd.id = "mt-keys-sheet";
     bd.innerHTML = '<div class="mt-dialog mt-dialog--help" role="dialog" aria-modal="true" aria-labelledby="mt-keys-title"><div class="mt-dialog-head"><h2 class="mt-dialog-title" id="mt-keys-title">' + (opt.keysOnly ? "Keyboard shortcuts" : "Help") + "</h2>" +
       '<button class="mt-btn mt-btn--quiet mt-btn--icon mt-btn--sm" type="button" aria-label="Close"><span class="mt-ico mt-ico--16 mt-ico-close" aria-hidden="true"></span></button></div>' + help +
@@ -1438,7 +1649,7 @@ Views.register("home", {
 
 /* ============================================================================================ ROUTER */
 var Router = (function () {
-  var KEYS = ["v", "t", "r", "q"], KNOWN = ["today", "search", "rec", "watch", "home"];
+  var KEYS = ["v", "t", "r", "q", "p", "preset"], KNOWN = ["today", "search", "rec", "watch", "home"];
   /* every route value is allow-listed (browser review finding 5): v a view (or "tool"), t one of the five tools (or a
      one-letter search group), r a ref the drivers can parse, q plain text. Anything else is dropped. */
   function clean(o) {
@@ -1448,6 +1659,10 @@ var Router = (function () {
     if (typeof o.t === "string" && (out.v === "tool" ? !!DRV.tool(o.t) : out.v === "search" && /^[a-z]$/.test(o.t))) out.t = o.t;
     if (typeof o.r === "string" && o.r.length <= 300 && DRV.parseRef(o.r)) out.r = o.r;
     if (typeof o.q === "string" && o.q) out.q = o.q.slice(0, 200);
+    /* p: the person a people search opened the record for (a contact card number and a short check of the name, never the
+       name itself); preset: the watchlist's view */
+    if (typeof o.p === "string" && out.v === "rec" && /^\d{1,7}\.[0-9a-f]{4}$/.test(o.p)) out.p = o.p;
+    if (typeof o.preset === "string" && out.v === "watch" && /^(changed|mat|topa)$/.test(o.preset)) out.preset = o.preset;
     return out;
   }
   function parse(search) {
@@ -1463,20 +1678,47 @@ var Router = (function () {
   }
   function current() { return parse(location.search); }
   function same(a, b) { return KEYS.every(function (k) { return (a[k] || "") === (b[k] || ""); }); }
+  /* this tab's own history entries, by position (history.state.i), so "back to the page I came from" can step back
+     through the browser history instead of adding an entry (links.md 12c). Lost on reload; then a back link replaces. */
+  /* lens[i] = history.length right after entry i was made: a frame that pushed entries of its own (MAMF Deals' hash
+     routes) makes the joint history longer than our own count, and then a step back would land inside that frame, so
+     the back link replaces instead */
+  var stack = [], lens = [];
+  function idx() { var s = history.state; return s && typeof s.i === "number" ? s.i : 0; }
+  function setEntry(how, rt) {
+    var i = how === "push" ? idx() + 1 : idx(), u = str(rt);
+    if (how === "push") { stack.length = i; lens.length = i; history.pushState({mt: 1, i: i}, "", u); lens[i] = history.length; }
+    else { history.replaceState({mt: 1, i: i}, "", u); if (lens[i] == null) lens[i] = history.length; }
+    stack[i] = u;
+  }
   /* before leaving a tool, write what it shows now into the current entry, so Back returns to it */
   function remember() {
     var c = current(), tool = Frames.active();
     if (c.v !== "tool" || !tool || c.t !== tool) return;
     var cur = Frames.current(tool), r = cur && cur.ref ? cur.ref : "";
-    if ((c.r || "") !== r) { c.r = r; history.replaceState({mt: 1}, "", str(c)); }
+    if ((c.r || "") !== r) { c.r = r; setEntry("replace", c); }
   }
   function push(rt, opt) {
     opt = opt || {};
     if (same(rt, current())) return false;
-    if (opt.replace) history.replaceState({mt: 1}, "", str(rt));
-    else { remember(); history.pushState({mt: 1}, "", str(rt)); }
+    if (opt.replace) setEntry("replace", rt);
+    else { remember(); setEntry("push", rt); }
     MT.emit("route", rt);
     return true;
+  }
+  /* back to `rt` without a new entry: when an earlier entry of this tab is exactly that page and every entry after it is
+     a tool, step back to it (the browser's Back then goes where it would have before); else replace this entry with it */
+  function back(rt) {
+    rt = clean(rt);
+    var want = str(rt), i = idx();
+    var exact = history.length < 50 && lens[i] === history.length;   /* nothing after this entry, and the browser still counts every entry */
+    for (var j = i - 1; exact && j >= 0; j--) {
+      if (lens[j + 1] == null || lens[j] == null || lens[j + 1] - lens[j] !== 1) break;   /* a frame's own entry in between */
+      if (stack[j] === want) { var between = stack.slice(j + 1, i + 1); if (between.every(function (u) { return u && parse(u.split("?")[1] || "").v === "tool"; })) { history.go(j - i); return Promise.resolve({ok: true, how: "history"}); } break; }
+      if (!stack[j]) break;
+    }
+    push(rt, {replace: true});
+    return apply(rt);
   }
   function pushTool(tool, t) { push({v: "tool", t: tool, r: t && t.ref ? t.ref : ""}); }
   function apply(rt, opt) {
@@ -1498,7 +1740,8 @@ var Router = (function () {
     if (A.state !== "signed-in") return;
     apply(current(), {fromPop: true});
   });
-  return {parse: parse, clean: clean, href: str, current: current, go: go, push: push, pushTool: pushTool, apply: apply};
+  return {parse: parse, clean: clean, href: str, current: current, go: go, push: push, pushTool: pushTool, apply: apply, back: back,
+    boot: function (rt) { setEntry("replace", rt); }, _stack: function () { return {i: idx(), stack: stack.slice()}; }};
 })();
 MT.router = {
   go: function (rt, opt) { return Router.go(rt, opt); },
@@ -1607,7 +1850,19 @@ function bootAuth() {
   if (!t) { A.state = "signed-out"; document.body.classList.add("mt-signed-out"); showGate("signin", hashNote, true); hashNote = ""; return Promise.resolve(); }
   A.state = A.state === "signed-in" ? "signed-in" : "checking";
   gateShowT = setTimeout(function () { if (A.state === "checking") showGate("checking"); }, 400);
+  var ep = A.epoch, start = now();
   return meRetry(t, 3).then(function (r) {
+    if (ep !== A.epoch) return;   /* N1 */
+    /* S1: the stored token was removed or replaced, or someone signed out, while this /me was in flight: its answer
+       is about a session that is no longer this browser's. Never sign in with it (and never write it back). */
+    var cur = tokenGet();
+    if (A.state !== "signed-in" && (cur !== t || signedOutSince(start))) {
+      if (cur && !signedOutSince(start)) return bootAuth();   /* replaced: check the token that is there now */
+      if (r.status === "ok" && signedOutSince(start)) A.lastEmail = emailOf(r.me);   /* the same person signing in again is followed */
+      A.state = "signed-out"; document.body.classList.add("mt-signed-out");
+      showGate("signin", signedOutSince(start) ? "You signed out in another tab." : "", true);
+      return;
+    }
     if (r.status === "ok") { arrive(t, r.me, "boot"); if (hashNote) { MT.toast(hashNote); hashNote = ""; } }
     else if (r.status === "401") own401(t);
     else { A.state = "offline-wait"; showGate("offline"); }   /* network error: keep the token, try again */
@@ -1617,13 +1872,19 @@ function bootAuth() {
    still signed in on this browser is asked about, never swapped in silently */
 function bootWithHash(ht, old) {
   A.state = "checking";
+  var ep = A.epoch, start = now();
   gateShowT = setTimeout(function () { if (A.state === "checking") showGate("checking"); }, 400);
   return meRetry(ht, 3).then(function (r) {
+    if (ep !== A.epoch) return;   /* N1 */
     if (r.status !== "ok") { hashNote = "That sign-in did not complete."; return bootAuth(); }
-    if (!old) { tokenPut(ht); adopt(ht, r.me); return; }
+    if (!old) { tokenPut(ht); adopt(ht, r.me, "hash"); return; }
     return meRetry(old, 2).then(function (o) {
+      if (ep !== A.epoch) return;
+      /* S1: the old session was removed or replaced while its /me was in flight: it is not asked about. The stored
+         token now (if any) is the one this new sign-in is weighed against. */
+      if (tokenGet() !== old) return bootWithHash(ht, tokenGet());
       if (o.status === "ok" && emailOf(o.me) !== emailOf(r.me)) { A.state = "signed-out"; askSwitch({t: ht, j: r.me}, {t: old, j: o.me}, "hash"); return; }
-      tokenPut(ht); adopt(ht, r.me);
+      tokenPut(ht); adopt(ht, r.me, "hash");
     });
   });
 }
@@ -1639,7 +1900,7 @@ function wireChrome() {
     MT._bc = bc;
   } catch (e) {}
   var gb = $("mt-gate-btn"); if (gb) gb.addEventListener("click", gateClick);
-  var ga = $("mt-gate-alt"); if (ga) ga.addEventListener("click", function () { if (gateMode === "switch") switchChoose(false); });
+  var ga = $("mt-gate-alt"); if (ga) ga.addEventListener("click", function () { if (gateMode === "switch") switchAlt(); });
   var on = function (id, ev, fn) { var el = $(id); if (el) el.addEventListener(ev, fn); };
   on("mt-user", "click", function (e) { e.stopPropagation(); toggleUserMenu(); });
   document.addEventListener("click", function (e) { if (!e.target.closest("#mt-user, #mt-user-menu")) toggleUserMenu(false); });
@@ -1660,8 +1921,15 @@ function wireChrome() {
       .then(function (go) { if (go && Frames.active() === t) { Ctx.set(t, {behind: false}); Frames.reload(t); } });
   });
   on("mt-ctx-back", "click", function (e) { if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); Ctx.goBack(); });
-  on("mt-ctx-newtab", "mouseenter", Ctx.href); on("mt-ctx-newtab", "focus", Ctx.href); on("mt-ctx-newtab", "click", Ctx.href);
+  on("mt-ctx-newtab", "mouseenter", Ctx.href); on("mt-ctx-newtab", "focus", Ctx.href);
+  on("mt-ctx-newtab", "click", function () { Ctx.href(); setTimeout(function () { ctxMenu(false); }, 0); });
+  /* the tool bar's "More" menu: the explicit, secondary way to open the standalone tool in a new tab */
+  on("mt-ctx-more", "click", function (e) { e.stopPropagation(); ctxMenu(); });
+  on("mt-ctx-menu", "keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); ctxMenu(false); var b = $("mt-ctx-more"); if (b) b.focus(); } });
+  document.addEventListener("click", function (e) { if (!e.target.closest("#mt-ctx-more, #mt-ctx-menu")) ctxMenu(false); });
   on("mt-stage-note-x", "click", function () { $("mt-stage-note").hidden = true; });
+  on("mt-stage-note-stay", "click", function () { $("mt-stage-note").hidden = true; });
+  on("mt-stage-note-back", "click", function () { $("mt-stage-note").hidden = true; Ctx.goBack(); });
   /* the search box belongs to app.js (the panel, results, keys). Without app.js, Enter says so plainly. */
   var q = $("mt-q"), clr = $("mt-search-clear");
   if (q) q.addEventListener("input", function () { if (clr) clr.hidden = !q.value; });
@@ -1689,7 +1957,7 @@ MT.boot = function () {
       cfg.then(function () {
         document.body.classList.remove("mt-booting");
         var rt = Router.current();
-        history.replaceState({mt: 1}, "", Router.href(rt));
+        Router.boot(rt);
         /* a tool opened while config.json was still loading already owns the route: applying it again would start a
            second open and supersede the first */
         if (!Frames.active()) Router.apply(rt);

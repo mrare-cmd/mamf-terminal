@@ -64,7 +64,7 @@ function money(v) {
   if (a >= 1e3) return sg + "$" + Math.round(a / 1e3) + "K";
   return sg + "$" + Math.round(a);
 }
-function mdy(s) { if (!isDate(s)) return null; return (+s.slice(5, 7)) + "/" + (+s.slice(8, 10)) + "/" + s.slice(0, 4); }
+function mdy(s) { if (!isDate(s)) return null; var mo = +s.slice(5, 7), d = +s.slice(8, 10), y = +s.slice(0, 4), t = new Date(Date.UTC(y, mo - 1, d)); return t.getUTCMonth() === mo - 1 && t.getUTCDate() === d ? mo + "/" + d + "/" + y : null; }
 
 /* ============================================================================================ columnar tables */
 function Tbl(t) {
@@ -407,13 +407,21 @@ function searchQ(D, q, Q, opt) {
   var byKind = {b: [], o: [], p: [], l: [], s: [], f: []};
   var seenGroup = new Set(), lidHit = new Set(), seenSale = new Set(), seenOwner = new Set(), seenCard = new Set();
   /* a phone number (4 digits and up, with or without punctuation) or an email address: People first */
-  var dq = digitsQuery(q), eq = dq ? null : emailQuery(q);
+  var dq = digitsQuery(q), eq = dq ? null : emailQuery(q), exactP = false;
   if (dq) phoneHits(D, dq).forEach(function (c) { if (!cardOpenable(D, c)) return; seenCard.add(c); byKind.p.push({card: c, s: 100, how: "phone"}); });
   if (eq) emailHits(D, eq).forEach(function (c) { if (!cardOpenable(D, c)) return; seenCard.add(c); byKind.p.push({card: c, s: 100, how: "email"}); });
   for (var i = 0; i < hits.length; i++) if (hits[i].sg.kind[hits[i].d] === "b" && hits[i].sg.tool === "loanid") lidHit.add(hits[i].sg.ref[hits[i].d]);
   for (i = 0; i < hits.length; i++) {
     var h = hits[i], ref = h.sg.ref[h.d], kind = h.sg.kind[h.d];
-    if (kind === "p") { if (!seenCard.has(h.d) && cardOpenable(D, h.d)) { seenCard.add(h.d); byKind.p.push({card: h.d, s: h.s, how: "name", sg: h.sg, d: h.d}); } continue; }
+    if (kind === "p") {
+      if (!seenCard.has(h.d) && cardOpenable(D, h.d)) {
+        /* critic A5: the person whose full name is exactly the query comes first, far ahead of a match in a company,
+           title or email */
+        var ex = exactPerson(D, h.d, Q); if (ex) exactP = true;
+        seenCard.add(h.d); byKind.p.push({card: h.d, s: h.s + (ex ? 60 : 0), how: "name", sg: h.sg, d: h.d});
+      }
+      continue;
+    }
     if (kind === "o") {   /* an owner found by its name and by an entity name: once */
       var oR = D.rec(ref); if (!oR) continue;
       if (seenOwner.has(oR.ref)) continue; seenOwner.add(oR.ref);
@@ -438,6 +446,7 @@ function searchQ(D, q, Q, opt) {
     }
     byKind[kind].push(h);
   }
+  byKind.p.sort(function (a, b) { return b.s - a.s; });
   var want = opt.group ? [opt.group] : ["b", "o", "p", "l", "s", "f"];
   var nonEmpty = want.filter(function (k) { return byKind[k].length; }).length;
   var per = opt.group ? (opt.limit || 300) : (nonEmpty <= 2 ? 5 : 3);
@@ -462,7 +471,14 @@ function searchQ(D, q, Q, opt) {
       rows: list.slice(0, per).map(function (x) { return G[0] === "p" ? fmtPerson(D, x, Q, x.how) : fmtHit(D, x, Q); }),
       loading: loading.map(function (t) { return TOOL_NAME[t] || t; })});
   });
-  return {q: q, groups: groups, ms: now() - t0, n: groups.reduce(function (s, g) { return s + g.total; }, 0), ready: !!D.tools.loanid};
+  /* a phone, an email or a person's exact full name: People is the first group (critic A5) */
+  if (dq || eq || exactP) groups.sort(function (a, b) { return (a.key === "p" ? 0 : 1) - (b.key === "p" ? 0 : 1); });
+  return {q: q, groups: groups, ms: now() - t0, n: groups.reduce(function (s, g) { return s + g.total; }, 0), ready: !!D.tools.loanid, peopleFirst: !!(dq || eq || exactP)};
+}
+function exactPerson(D, i, Q) {
+  if (!D.C || Q.length < 2) return false;
+  var nm = D.C.get(D.C.rows[i], "name"); if (!nm) return false;
+  return words(nm).join(" ") === Q.map(function (x) { return x.t; }).join(" ");
 }
 function findDoc(D, ref) {
   var tl = toolOfRef(ref), sg = D.segs[tl]; if (!sg) return null;
@@ -483,21 +499,27 @@ function fmtHit(D, h, Q) {
     row.sub = place(o.city, o.st) || MARKET[o.market] || "";
     row.units = R && R.t === "lid" ? unitsOf(D, ref).units : o.units;
     var tools = [toolOfRef(ref)];
-    D.edges(ref).forEach(function (e) { if (e[1] === "same") tools.push(toolOfRef(e[0])); });
-    row.src = srcText(tools);
+    row.toolRefs = {}; row.toolAddr = {};
+    D.edges(ref).forEach(function (e) {
+      if (e[1] !== "same") return;
+      var t = toolOfRef(e[0]); tools.push(t);
+      /* the first record of each other tool, so the results page can open it there (critic P4) */
+      if (!row.toolRefs[t] && t !== row.tool && D.byRef.has(e[0])) { row.toolRefs[t] = e[0]; if (t === "loanid") { var lx = D.rec(e[0]); if (lx && lx.o.addr) row.toolAddr[t] = lx.o.addr; } }
+    });
+    row.src = srcText(tools); row.tools = orderTools(uniq(tools));
   } else if (kind === "o") {
     row.title = prettyName(o.name);
     var nb = o.n_props;
     row.sub = [place(o.hq_city, o.hq_state), nb ? nb + (nb === 1 ? " building" : " buildings") : ""].filter(Boolean).join(", ");
     row.units = o.units;
-    row.src = "Owner 360";
+    row.src = "Owner 360"; row.tools = ["owner360"];
   } else if (kind === "l") {
     row.title = withName(o.name, o.addr);
     var st = miqStatus(o, S.today || etToday(), S.shelf);
     row.sub = st === "Closed" && o.price ? "Closed " + (mdy(o.sold) || "") + " for " + money(o.price) : (o.ask ? "Asking " + money(o.ask) : "Asking not given") + (o.on_market ? ", listed " + mdy(o.on_market) : "");
     if (st !== "Active" && st !== "Closed") row.sub = NM.miqStatus(st) + (o.on_market ? ", listed " + mdy(o.on_market) : "");
     row.units = o.units;
-    row.src = "MarketIQ";
+    row.src = "MarketIQ"; row.tools = ["marketiq"];
   } else if (kind === "s") {
     row.title = withName(o.name, o.addr);
     if (o.city && row.title.indexOf(o.city) < 0 && R.t !== "topac") row.title += ", " + o.city;
@@ -505,13 +527,17 @@ function fmtHit(D, h, Q) {
     row.units = o.units;
     var g = D.saleOf.get(ref);
     var st2 = g != null ? D.groups[g].map(toolOfRef) : [toolOfRef(ref)];
-    row.src = srcText(st2);
+    row.src = srcText(st2); row.tools = orderTools(uniq(st2));
+    row.toolRefs = {}; row.toolAddr = {};
+    if (g != null) D.groups[g].forEach(function (m) { var t = toolOfRef(m); if (!row.toolRefs[t] && t !== row.tool && D.byRef.has(m)) { row.toolRefs[t] = m; if (t === "loanid") { var lx = D.rec(m); if (lx && lx.o.addr) row.toolAddr[t] = lx.o.addr; } } });
   } else if (kind === "f") {
     row.title = withName(o.name, o.addr);
     row.sub = NM.topaTab(o.tab, o.type) + (o.date ? " filed " + mdy(o.date) : "");
     row.units = o.units;
-    row.src = "TOPA Tracker";
+    row.src = "TOPA Tracker"; row.tools = ["topa"];
   }
+  /* LoanID's own address for a LoanID row: "Open in LoanID" falls back to it when LoanID re-keyed the id */
+  if (row.tool === "loanid" && o.addr) row.lidAddr = o.addr;
   /* when the words matched a party (owner, lender, buyer, broker) rather than the address, say who */
   var parties = h.sg.parties[h.d];
   if (parties) {
@@ -722,7 +748,7 @@ function cardView(D, c, ctx) {
   var whenTitle = null;
   /* a card read live from /terminal/detail carries the same date as the section it belongs to: the live read is of the
      same snapshot, and Owner 360's data date is its owners.json build, not the snapshot's */
-  if (c.src === "loanid") { var mk = via ? via.o.market : null; when = (A.loanid || {})[mk] || null; whenTitle = when ? "LoanID data as of " + mdy(when) : null; }
+  if (c.src === "loanid") { var mk = via ? via.o.market : null; when = (A.loanid || {})[mk] || null; whenTitle = when ? "From LoanID’s snapshot of " + mdy(when) : null; }
   else if (c.src === "owner360") { when = A.owner360 || null; whenTitle = when ? "Owner 360 data as of " + mdy(when) : null; }
   else if (c.src === "topa") { when = via ? via.o.date : null; whenTitle = when ? "From the TOPA filing of " + mdy(when) : null; }
   else if (c.src === "marketiq") { when = via ? via.o.on_market : null; whenTitle = when ? "From the MarketIQ listing of " + mdy(when) : null; }
@@ -732,7 +758,7 @@ function cardView(D, c, ctx) {
   if (/^owners\./.test(c.field) && ctx && ctx.sales) {
     var k = coKey(c.company), hit = null;
     ctx.sales.forEach(function (s) { if (hit) return; if (k && coKey(s.buyer) === k) hit = {as: "buyer", s: s}; else if (k && coKey(s.seller) === k) hit = {as: "seller", s: s}; });
-    if (hit && hit.as === "buyer" && ctx.newest && hit.s.ref === ctx.newest.ref) { g = c.field === "owners.principal+principalContact" ? "owner" : "contacts"; role = (c.field === "owners.principal+principalContact" ? "Principal" : "Team") + " of the buyer, " + (mdy(hit.s.date) || "latest sale"); }
+    if (hit && hit.as === "buyer" && ctx.newest && hit.s.date === ctx.newest.date) { g = c.field === "owners.principal+principalContact" ? "owner" : "contacts"; role = (c.field === "owners.principal+principalContact" ? "Principal" : "Team") + " of the buyer, " + (mdy(hit.s.date) || "latest sale"); }
     else if (hit) role = (c.field === "owners.principal+principalContact" ? "Principal" : "Team") + " of the " + hit.as + ", sale of " + (mdy(hit.s.date) || "unknown date");
     when = A.mamfdeals || null; whenTxt = when ? mdy(when) : null; whenTitle = when ? "MAMF Deals Top Owners, as of " + mdy(when) : "MAMF Deals Top Owners";
   }
@@ -752,7 +778,7 @@ function cardView(D, c, ctx) {
   (c.phones || []).forEach(function (p) { NM.phones(p).forEach(function (x) { ph.push(x); }); });
   var em = (c.emails || []).map(function (e) { return NM.email(e); });
   var srcSub = info.sub || (c.src === "owner360" && c.text && /^Sources:/.test(c.text) ? "from " + String(c.text).slice(9).trim() : null);
-  return {g: g, role: role, name: name, title: c.title ? String(c.title) : null, company: company0 ? NM.name(company0) || String(company0) : null,
+  return {g: g, role: role, name: name, title: c.title ? NM.title(c.title) || String(c.title) : null, company: company0 ? NM.name(company0) || String(company0) : null,
     phones: ph, emails: em, address: c.address ? String(c.address) : null, website: c.website ? NM.website(c.website) : null, text: text,
     source: {tool: c.src, sub: srcSub, when: when, whenTxt: whenTxt, whenTitle: whenTitle, ref: c.via || c.ref}};
 }
@@ -831,11 +857,13 @@ function mergeRows(views) {
       ks.forEach(function (k) { (byKey.get(k) || []).forEach(function (r) { if (cands.indexOf(r) < 0) cands.push(r); }); });
       row = cands.filter(function (r) { return person ? r.person && r.names.some(function (n) { return namesAgree(n, v.name); }) : !r.person; })[0] || null;
     }
-    if (!row) { row = {g: v.g, person: person, names: [], titles: [], companies: [], roles: [], phones: [], emails: [], addresses: [], websites: [], texts: [], sources: []}; rows.push(row); }
+    if (!row) { row = {g: v.g, person: person, names: [], titles: [], companies: [], roles: [], phones: [], emails: [], addresses: [], websites: [], texts: [], sources: [], cards: []}; rows.push(row); }
+    (v.cards || []).forEach(function (i) { if (row.cards.indexOf(i) < 0) row.cards.push(i); });
+    if (v.sold) row.sold = true; if (v.buyer) row.buyerLine = true;
     if (CG_IX[v.g] < CG_IX[row.g]) row.g = v.g;
     if (person) row.person = true;
     var push = function (a, x, keyf) { if (x == null || x === "") return; var kx = keyf ? keyf(x) : String(x).toLowerCase(); if (!a.some(function (y) { return (keyf ? keyf(y) : String(y).toLowerCase()) === kx; })) a.push(x); };
-    push(row.names, v.name, NM.key); push(row.titles, v.title); push(row.companies, v.company, NM.key); push(row.roles, v.role); push(row.addresses, v.address, NM.key); push(row.texts, v.text);
+    push(row.names, v.name, NM.key); push(row.titles, v.title); push(row.companies, v.company, coKey); push(row.roles, v.role); push(row.addresses, v.address, NM.key); push(row.texts, v.text);
     if (v.website) push(row.websites, v.website, function (w) { return String(w.text).toLowerCase(); });
     v.phones.forEach(function (p) { push(row.phones, p, function (q) { return q.digits ? "d" + q.digits + (q.ext || "") : "r" + q.raw; }); });
     v.emails.forEach(function (e) { push(row.emails, e, function (q) { return String(q.addr).toLowerCase(); }); });
@@ -848,8 +876,10 @@ function mergeRows(views) {
     if (v.name && v.company) index(row, "n" + NM.key(v.name));
   });
   rows.forEach(function (r) {
+    /* a row with any card of the seller of the newest sale is the seller's (critic B2): past sales, "Sold the building" first */
+    if (r.sold) { r.g = "parties"; r.roles.sort(function (a, b) { return (/^Sold the building/.test(b) ? 1 : 0) - (/^Sold the building/.test(a) ? 1 : 0); }); }
     r.display = r.names[0] || r.companies[0] || (r.addresses.length ? "Mailing address" : r.phones.length ? "Phone" : r.emails.length ? "Email" : "Contact");
-    r.companies = r.companies.filter(function (c) { return NM.key(c) !== NM.key(r.display); });
+    r.companies = r.companies.filter(function (c) { return coKey(c) !== coKey(r.display); });
     r.otherNames = r.names.slice(1);
     r.callable = r.phones.some(function (p) { return p.ok; }) || r.emails.some(function (e) { return e.ok; });
     delete r.person;
@@ -860,18 +890,74 @@ function mergeRows(views) {
 }
 /* the "Who to call" model of a building or an owner; `detail` = live /terminal/detail items (their cards join the
    index's; nothing is dropped) */
-function contactsModel(D, ref, detail) {
+/* critic P2: a sale whose price per unit is under 35% of the sale before it (within 24 months) is most likely a part
+   interest (the record page's own rule, partialPrices): it carries .partial and never makes its buyer "the owner".
+   LoanID's last sale (CoStar) takes part only as the sale before; each sale is counted once (sameSale). */
+function newestSales(D, refs) {
+  var rows = [], gseen = new Set();
+  refs.map(function (r) { return D.rec(r); }).filter(function (x) {
+    return x && (((x.t === "md" || x.t === "miqs") && isDate(x.o.date) && !x.o.pending) || (x.t === "lid" && isDate(x.o.sale_date) && x.o.sale_price));
+  }).sort(function (a, b) { return SALE_PRI[toolOfRef(a.ref)] - SALE_PRI[toolOfRef(b.ref)]; }).forEach(function (x) {
+    var g = D.saleOf.get(x.ref);   /* the index's own grouping of one CoStar sale in several tools, then the page's rule */
+    if (g != null) { if (gseen.has(g)) return; gseen.add(g); }
+    var row = saleRow(D, x.ref, [x.ref], null, x.t === "lid");
+    if (!rows.some(function (y) { return sameSale(y, row); })) rows.push(row);
+  });
+  rows.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || SALE_PRI[a.tool] - SALE_PRI[b.tool]; });
+  partialPrices(rows);
+  return rows.filter(function (r) { return r.tool !== "loanid"; }).map(function (r) {
+    var x = D.rec(r.ref).o;
+    return {ref: r.ref, tool: r.tool, date: r.date, buyer: x.buyer, seller: x.seller, partial: r.partial || null};
+  });
+}
+/* the short check a people search puts beside the card number in the address (?p=<card>.<h4>): never the name itself */
+function h4(s) { var h = 2166136261; s = String(s || ""); for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return ((h >>> 0) & 0xffff).toString(16).padStart(4, "0"); }
+function contactsModel(D, ref, detail, point) {
   var R = D.rec(ref); if (!R) return {ok: false};
   if (!D.C) return {ok: true, loading: true, groups: [], n: 0};
   var refs = contactRefs(D, R.ref);
-  /* sales of this building (for Top Owners: is the company the buyer of the newest sale?) */
-  var sales = refs.map(function (r) { var x = D.rec(r); return x && x.t === "md" ? {ref: r, date: x.o.date, buyer: x.o.buyer, seller: x.o.seller} : null; }).filter(Boolean)
-    .sort(function (a, b) { return String(b.date || "").localeCompare(String(a.date || "")); });
-  var ctx = {sales: sales, newest: sales[0] || null};
-  var views = cardIdxOf(D, refs).map(function (x) { return cardView(D, cardFromRow(D, x.i, x.via), ctx); });
+  /* recorded sales of this building, newest first (MAMF Deals, then MarketIQ, closed only): for Top Owners (is the
+     company the buyer of the newest sale?) and for who owns it now (critic B2) */
+  var sales = newestSales(D, refs);
+  /* the newest WHOLE sale decides who owns it now; a newer part-interest sale only adds its buyer (critic P2) */
+  var whole = sales.filter(function (s) { return !s.partial; });
+  var ctx = {sales: sales, newest: whole[0] || null};
+  var P0 = sales[0] && sales[0].partial ? sales[0] : null;
+  var views = cardIdxOf(D, refs).map(function (x) { var v = cardView(D, cardFromRow(D, x.i, x.via), ctx); v.cards = [x.i]; return v; });
   var live = [];
   (detail || []).forEach(function (it) { if (it && it.ok && refs.indexOf(it.ref) >= 0) detailCards(it).forEach(function (c) { live.push(cardView(D, c, ctx)); }); });
-  var rows = mergeRows(views.concat(live));
+  var all = views.concat(live);
+  /* critic B2: after a sale, the seller's people are not "the owner": they move to "Buyers and sellers in past sales"
+     ("Sold the building 1/8/2026"), and the buyer is named under Owner even without a phone */
+  var S0 = ctx.newest;
+  if (S0) {
+    var sk = coKey(S0.seller), bk = coKey(S0.buyer), when = mdy(S0.date);
+    /* an Owner 360 group that is the seller (its name, or a company on its own cards): all its lines are the seller's */
+    /* never the group that IS the buyer: Owner 360 can still hold a contact of the former owner on the group that bought it */
+    var sellerGroups = sk ? refs.filter(function (r) {
+      if (r.indexOf("o360:") !== 0) return false;
+      var x = D.rec(r);
+      if (x && bk && coKey(x.o.name) === bk) return false;
+      return (x && coKey(x.o.name) === sk) || (D.cardsByRef.get(r) || []).some(function (i) { return coKey(D.C.get(D.C.rows[i], "company")) === sk; });
+    }) : [];
+    if (sk && sk !== bk) all.forEach(function (v) {
+      if (v.g === "parties" || v.g === "broker" || v.g === "lender") return;
+      var grp = v.source && v.source.tool === "owner360" && sellerGroups.indexOf(v.source.ref) >= 0;
+      if (grp || coKey(v.company) === sk || coKey(v.name) === sk) { v.g = "parties"; v.role = "Sold the building " + when; v.sold = true; }
+    });
+    if (S0.buyer && bk && bk !== sk) all.push({g: "owner", role: "Bought the building " + when, name: null, title: null, company: NM.name(S0.buyer) || String(S0.buyer), phones: [], emails: [], address: null, website: null, text: null,
+      source: {tool: S0.tool, sub: "sale", when: S0.date, whenTxt: when, whenTitle: "From the " + TOOL_NAME[S0.tool] + " sale of " + when, ref: S0.ref}, buyer: true});
+  }
+  /* a newer sale at a part-interest price: its buyer is listed under Owner as having bought an interest; nobody moves */
+  if (P0 && P0.buyer && coKey(P0.buyer) && coKey(P0.buyer) !== coKey(P0.seller) && !(S0 && coKey(S0.buyer) === coKey(P0.buyer))) {
+    var pw = mdy(P0.date);
+    all.push({g: "owner", role: "Bought an interest " + pw + " (price looks partial)", name: null, title: null, company: NM.name(P0.buyer) || String(P0.buyer), phones: [], emails: [], address: null, website: null, text: null,
+      source: {tool: P0.tool, sub: "sale", when: P0.date, whenTxt: pw, whenTitle: "From the " + TOOL_NAME[P0.tool] + " sale of " + pw + ". " + P0.partial.note, ref: P0.ref}, buyer: true});
+  }
+  var rows = mergeRows(all);
+  /* critic A3: the person a people or phone search opened this page for */
+  var pm = /^(\d{1,7})\.([0-9a-f]{4})$/.exec(String(point || ""));
+  if (pm) rows.forEach(function (r) { if (r.cards && r.cards.indexOf(+pm[1]) >= 0 && r.names.concat(r.companies, [r.display]).some(function (n) { return h4(NM.key(n)) === pm[2]; })) r.pointed = true; });
   var groups = CG.map(function (g) { return {key: g[0], label: g[1], rows: rows.filter(function (r) { return r.g === g[0]; })}; }).filter(function (g) { return g.rows.length; });
   var phones = new Set(), emails = new Set();
   rows.forEach(function (r) { r.phones.forEach(function (p) { if (p.ok) phones.add(p.digits); }); r.emails.forEach(function (e) { if (e.ok) emails.add(e.addr.toLowerCase()); }); });
@@ -891,23 +977,57 @@ function contactBrief(D, ref) {
   });
   return ph.size || em.size ? {phones: ph.size, emails: em.size} : null;
 }
-/* the watchlist's call list: one line per callable person per building */
-function callList(D, items) {
-  var out = [];
+/* the watchlist's call list (critic A2): ONE line per person you can call or write to, with every building of the list
+   they are on; the role group kept; people of past sales (sellers, buyers' teams) left out unless asked for; numbers and
+   addresses de-duplicated, none dropped. Sorted by group, then the highest LoanID priority among their buildings. */
+function callList(D, items, opt) {
+  opt = opt || {};
+  var people = [], byName = new Map(), withC = 0, missing = [];
   (items || []).forEach(function (it) {
-    var m = contactsModel(D, it.ref);
-    if (!m.ok || !m.groups) return;
-    m.groups.forEach(function (g) {
+    var m = contactsModel(D, it.ref), any = false;
+    if (m.ok && m.groups) m.groups.forEach(function (g) {
+      if (g.key === "parties" && !opt.parties) return;
       g.rows.forEach(function (r) {
-        var ph = r.phones.filter(function (p) { return p.ok; }).map(function (p) { return p.fmt + (p.note ? " (" + p.note + ")" : ""); });
-        var em = r.emails.filter(function (e) { return e.ok; }).map(function (e) { return e.addr; });
+        var ph = r.phones.filter(function (p) { return p.ok; }), em = r.emails.filter(function (e) { return e.ok; });
         if (!ph.length && !em.length) return;
-        out.push({name: r.display, company: r.companies.join("; "), role: (r.titles.length ? r.titles.join("; ") + "; " : "") + r.roles.join("; "), group: g.label,
-          phones: ph, emails: em, building: it.title || "", owner: it.owner || "", mat: it.mat || "", from: r.sources.map(function (s) { return TOOL_NAME[s.tool] + (s.sub ? " (" + s.sub + ")" : ""); }).filter(function (x, i, a) { return a.indexOf(x) === i; }).join("; "), ref: it.ref});
+        any = true;
+        var nk = NM.key(r.display) || "?", keys = ph.map(function (p) { return "p" + p.digits; }).concat(em.map(function (e) { return "e" + e.addr.toLowerCase(); }));
+        /* the same person on another building: the same name and a shared phone or email */
+        var cand = (byName.get(nk) || []).filter(function (x) { return keys.some(function (k) { return x.keys.has(k); }); })[0];
+        if (!cand) { cand = {name: r.display, nk: nk, g: g.key, group: g.label, companies: [], roles: [], phones: [], emails: [], addresses: [], keys: new Set(), sources: [], bld: [], owners: [], ownerRefs: []}; people.push(cand); (byName.get(nk) || byName.set(nk, []).get(nk)).push(cand); }
+        if (CG_IX[g.key] < CG_IX[cand.g]) { cand.g = g.key; cand.group = g.label; }
+        keys.forEach(function (k) { cand.keys.add(k); });
+        var put = function (a, x) { if (x && !a.some(function (y) { return NM.key(y) === NM.key(x); })) a.push(x); };
+        r.companies.forEach(function (c) { put(cand.companies, c); });
+        r.titles.concat(r.roles).forEach(function (x) { put(cand.roles, x); });
+        ph.forEach(function (p) { put(cand.phones, p.fmt + (p.note ? " (" + p.note + ")" : "")); });
+        em.forEach(function (e) { put(cand.emails, e.addr); });
+        r.addresses.forEach(function (a) { put(cand.addresses, a); });
+        r.sources.forEach(function (s) { put(cand.sources, TOOL_NAME[s.tool] + (s.sub ? " (" + s.sub + ")" : "")); });
+        if (!cand.bld.some(function (b) { return b.ref === it.ref; })) cand.bld.push({ref: it.ref, title: it.title || "", mat: it.mat || null, score: it.score != null ? it.score : null, units: it.units != null ? it.units : null});
+        if (it.owner) put(cand.owners, it.owner);
+        (m.owners || []).forEach(function (o) { if (cand.ownerRefs.indexOf(o.ref) < 0) cand.ownerRefs.push(o.ref); });
       });
     });
+    if (any) withC++; else missing.push(it.title || it.ref);
   });
-  return out;
+  /* critic P9, the B11 rule: a role says who someone is. Field names ("Office line", "Mailing address") are not roles
+     (an owner group's own line is "Owner’s office"); the generic "Contact" goes when another role says more. */
+  var FIELDISH = /^(office line|office email|mailing address|phone|email)$/i;
+  people.forEach(function (p) {
+    var rs = [];
+    p.roles.forEach(function (x) { var y = FIELDISH.test(x) ? (p.g === "owner" ? "Owner’s office" : null) : x; if (y && !rs.some(function (z) { return z.toLowerCase() === y.toLowerCase(); })) rs.push(y); });
+    if (rs.length > 1) rs = rs.filter(function (x) { return !/^contact$/i.test(x); });
+    p.roles = rs;
+  });
+  people.forEach(function (p) {
+    p.top = p.bld.reduce(function (a, b) { return b.score != null && (a == null || b.score > a) ? b.score : a; }, null);
+    var mats = p.bld.filter(function (b) { return isDate(b.mat); }).sort(function (a, b) { return a.mat.localeCompare(b.mat); });
+    p.mat = mats[0] ? mats[0].mat : null;
+    delete p.keys;
+  });
+  people.sort(function (a, b) { return CG_IX[a.g] - CG_IX[b.g] || (b.top == null ? -1 : b.top) - (a.top == null ? -1 : a.top) || String(a.name).localeCompare(String(b.name)); });
+  return {rows: people, buildings: (items || []).length, withContacts: withC, missing: missing, parties: !!opt.parties};
 }
 
 /* ---- search: People (names, companies, phones, emails) */
@@ -980,7 +1100,7 @@ function personRowKey(D, i) {
 }
 function fmtPerson(D, h, Q, how) {
   var i = h.card, T = D.C, r = T.rows[i], v = cardView(D, cardFromRow(D, i, null), null), tg = cardTarget(D, i);
-  var row = {ref: tg.ref, card: i, kind: "p", tool: T.get(r, "src"), title: v.name || v.company || "Contact", sub: "", units: null, unitsWord: "", src: TOOL_NAME[T.get(r, "src")] || ""};
+  var row = {ref: tg.ref, card: i, kind: "p", tool: T.get(r, "src"), title: v.name || v.company || "Contact", sub: "", units: null, unitsWord: "", src: TOOL_NAME[T.get(r, "src")] || "", tools: [T.get(r, "src")]};
   var where = "";
   if (tg.ref) {
     var R = D.rec(tg.ref);
@@ -990,9 +1110,12 @@ function fmtPerson(D, h, Q, how) {
   var phone = v.phones.filter(function (p) { return p.ok; })[0], em = v.emails.filter(function (e) { return e.ok; })[0];
   var lead = how === "phone" && phone ? phone.fmt : how === "email" && em ? em.addr : (v.title || v.role);
   var co = v.name && v.company ? v.company : null;
+  /* critic B11: the company is not repeated when the record it opens has (nearly) the same name */
+  if (co && where) { var ck = coKey(co), wk = coKey(where); if (ck && wk && (ck === wk || wk.indexOf(ck) === 0 || ck.indexOf(wk) === 0)) co = null; }
   row.sub = [lead, co, where ? (r[0].indexOf("mdo:") === 0 ? "on " + tg.n + (tg.n === 1 ? " MAMF Deals sale, latest " : " MAMF Deals sales, latest ") + where : where) : null].filter(Boolean).join(", ");
   if (h.more) row.sub += " and " + h.more + (h.more === 1 ? " more record" : " more records");
   row.role = v.role;
+  row.pkey = i + "." + h4(NM.key(row.title));
   row.phone = phone ? phone.fmt : null; row.email = em ? em.addr : null;
   return row;
 }
@@ -1028,7 +1151,9 @@ function provOf(D, tool, market) {
   if (tool === "loanid") {
     var m = market || null, lid = A.loanid || {};
     p.date = m ? lid[m] : Object.keys(lid).map(function (k) { return lid[k]; }).sort().pop();
-    p.text = "LoanID" + (m && MARKET[m] ? ", " + MARKET[m] : "") + " data as of " + (mdy(p.date) || "an unknown date");
+    /* critic B7: the index's LoanID date is the snapshot it was built from; LoanID's own header (the tool bar) shows the
+       newest date of its sources. Different words for different dates. */
+    p.text = "From LoanID’s " + (m && MARKET[m] ? MARKET[m] + " " : "") + "snapshot of " + (mdy(p.date) || "an unknown date");
     p.behind = !!(beh.loanid && (m ? beh.loanid[m] : Object.keys(beh.loanid).some(function (k) { return beh.loanid[k]; })));
   } else if (tool === "owner360") {
     p.date = A.owner360_build || A.owner360;
@@ -1036,7 +1161,7 @@ function provOf(D, tool, market) {
     p.behind = !!beh.owner360;
   } else if (tool === "marketiq") {
     p.date = A.marketiq;
-    p.text = "MarketIQ data as of " + (mdy(p.date) || "an unknown date");
+    p.text = "From MarketIQ’s snapshot of " + (mdy(p.date) || "an unknown date");
     p.behind = !!beh.marketiq;
   } else if (tool === "topa") {
     var tp = A.topa || {};
@@ -1189,7 +1314,7 @@ function record(D, ref, opt) {
     var x = D.rec(s.ref).o, b = BL.loan.get(s.ref) || null, uu = unitsOf(D, s.ref);
     return {ref: s.ref, tier: s.tier, how: s.how, bigger: !!s.bigger, addr: prettyAddr(x.addr), name: prettyName(x.name), market: x.market, units: x.units, unitsFlag: uu.flag ? uu.raw : null, grain: x.grain, score: x.score, tier2: x.tier,
       mat: x.mat, matDays: days(today, x.mat), distressed: x.distressed, trepp: x.trepp, yardi: x.yardi, src: x.src, owner: prettyName(x.owner), ownerRaw: x.owner, lender: prettyLender(x.lender),
-      balance: x.balance, blanket: b ? {n: b.n, name: b.name, note: blanketNote(b)} : null, sale_date: x.sale_date, sale_price: x.sale_price, recorder: NM.recorder(x.recorder), apn: x.apn, id: x.id};
+      balance: x.balance, blanket: b ? {n: b.n, name: b.name, note: blanketNote(b)} : null, sale_date: x.sale_date, sale_price: x.sale_price, recorder: NM.recorder(x.recorder), recorderRaw: x.recorder || null, apn: x.apn, id: x.id};
   });
   var sq = /^(\d+)[\d-]*\s+(\S+)/.exec(String(prettyAddr(o.addr) || ""));
   me.loan = {items: lids, prov: provOf(D, "loanid", lids[0] ? lids[0].market : market), tool: "loanid",
@@ -1204,7 +1329,10 @@ function record(D, ref, opt) {
   });
   var owners = [], oseen = new Set();
   props.forEach(function (p) { if (p.owner && !oseen.has(p.owner.ref)) { oseen.add(p.owner.ref); owners.push(Object.assign({viaProp: p.ref, viaTier: p.tier, viaBigger: p.bigger}, p.owner)); } });
-  me.owner = {owners: owners, props: props, deed: NM.deeds(lids.map(function (l) { return l.ownerRaw; })), prov: provOf(D, "owner360"), tool: "owner360"};
+  /* "Owner on the deed" is the deed's own entity (the contacts' deed_owner card, Reonomy); LoanID's summary owner (often a
+     Yardi or CoStar company) is labelled "Owner in LoanID" and used only when there is no deed card (critic B1) */
+  var dc = deedNames(D, lids.map(function (l) { return l.ref; }));
+  me.owner = {owners: owners, props: props, deed: dc.length ? NM.deeds(dc) : NM.deeds(lids.map(function (l) { return l.ownerRaw; })), deedFrom: dc.length ? "deed" : "loanid", prov: provOf(D, "owner360"), tool: "owner360"};
 
   /* ---- TOPA filings */
   var lw = (D.asOf().topa || {}).latest_week;
@@ -1213,6 +1341,7 @@ function record(D, ref, opt) {
     return {ref: s.ref, tier: s.tier, how: s.how, bigger: !!s.bigger, tab: x.tab, tabTitle: NM.topaTab(x.tab), date: x.date, addr: prettyAddr(x.addr), name: prettyName(x.name), type: NM.topaType(x.type),
       units: x.units, price: x.price, buyer: prettyName(x.buyer), seller: prettyName(x.seller), close: x.close, close_ref: x.close_ref, state: topaState(x, today, lw)};
   }).sort(function (a, b) { return String(b.date || "").localeCompare(String(a.date || "")); });
+  fil = mergeTopaTwins(fil);
   me.filings = {items: fil, prov: provOf(D, "topa"), tool: "topa", possible: star.filter(function (s) { return s.tier === "possible" && toolOfRef(s.ref) === "topa"; }).length};
 
   /* ---- listings: MarketIQ */
@@ -1246,10 +1375,32 @@ function record(D, ref, opt) {
     }
     /* the same sale in two tools that the index did not group (the index's own rule: dates within 7 days, prices within
        0.5%): once, from the tool that came first (MAMF Deals, MarketIQ, then LoanID) */
-    if (row.date && row.price && rows.some(function (x) { return x.date && x.price && Math.abs(days(x.date, row.date)) <= 7 && Math.abs(x.price - row.price) <= 0.005 * Math.max(x.price, row.price); })) return;
+    /* critic B3: the same sale also when the prices differ a little (one tool rounds, another adds closing costs) but
+       the dates are within 7 days and the buyer or the seller is the same company: one row, the owning tool's price,
+       the other tool's price kept as a second source */
+    var twin = row.date ? rows.filter(function (x) { return sameSale(x, row); })[0] : null;
+    if (twin) {
+      orderTools(row.chips).forEach(function (t) { if (twin.chips.indexOf(t) < 0) twin.chips.push(t); });
+      twin.chips = orderTools(twin.chips); twin.members = twin.members.concat(row.members);
+      if (row.price != null && twin.price != null && row.price !== twin.price) (twin.sources = twin.sources || [{tool: twin.tool, price: twin.price}]).push({tool: row.tool, price: row.price});
+      return;
+    }
     rows.push(row);
   });
   rows.sort(function (a, b) { return String(b.date || "").localeCompare(String(a.date || "")); });
+  partialPrices(rows);
+  /* critic B2: the newest recorded sale's seller is still named as the owner (the deed, LoanID or Owner 360 has not
+     caught up): the key facts say who bought it */
+  /* critic P2: never from a sale whose price looks partial (a part interest is not a change of owner) */
+  var nsale = rows.filter(function (r) { return r.date && !r.pending && r.buyer && r.tool !== "loanid" && !r.partial; })[0];
+  if (nsale) {
+    var sk = coKey(nsale.seller), bk = coKey(nsale.buyer);
+    var o360Seller = owners.some(function (ow) { return coKey(ow.name) !== bk && (coKey(ow.name) === sk || (D.cardsByRef.get(ow.ref) || []).some(function (i) { return coKey(D.C.get(D.C.rows[i], "company")) === sk; })); });
+    /* Owner 360 already names the buyer as the owner group: the page is up to date, nothing "sold after" it */
+    var o360Buyer = owners.some(function (ow) { return bk && coKey(ow.name) === bk; });
+    if (sk && sk !== bk && !o360Buyer && (me.owner.deed.some(function (d) { return coKey(d) === sk; }) || lids.some(function (l) { return coKey(l.ownerRaw) === sk; }) || o360Seller))
+      me.soldAfter = {date: nsale.date, buyer: nsale.buyer, seller: nsale.seller, tool: nsale.tool, ref: nsale.ref};
+  }
   var top = rows[0] ? rows[0].tool : "mamfdeals";
   me.sales = {items: rows, provs: [provOf(D, top === "loanid" ? "loanid" : top, top === "loanid" ? (lids[0] ? lids[0].market : market) : null)], tool: top};
 
@@ -1292,8 +1443,15 @@ function record(D, ref, opt) {
     .filter(function (r) { return /^(lid:|o360:|miq:l:)/.test(r); }).slice(0, 10);
   me.detailAddr = {};
   lids.forEach(function (l) { me.detailAddr[l.ref] = D.rec(l.ref).o.addr; });
+  /* every LoanID record the page can open (its loans, the LoanID members of its sales, its links), with LoanID's own
+     address: "Open in LoanID" passes it, so a re-keyed id still lands by address (links.md 14) */
+  me.lidAddr = Object.assign({}, me.detailAddr);
+  rows.forEach(function (r) { (r.members || []).forEach(function (x) { if (/^lid:/.test(x) && D.rec(x)) me.lidAddr[x] = D.rec(x).o.addr; }); });
+  me.links.items.forEach(function (l) { if (/^lid:/.test(l.ref) && D.rec(l.ref)) me.lidAddr[l.ref] = D.rec(l.ref).o.addr; });
+  /* the Owner 360 owner of each Owner 360 property among the links */
+  me.owner.props.forEach(function (p) { if (p.owner) p.ownerRef = p.owner.ref; });
   /* who to call: the index's cards now; the page adds the live detail's when it arrives */
-  if (opt.contacts) me.contacts = contactsModel(D, ref);
+  if (opt.contacts) me.contacts = contactsModel(D, ref, null, opt.point);
   me.ok = true;
   return me;
 }
@@ -1318,6 +1476,45 @@ function saleRow(D, ref, members, tier, lidSale) {
     : row.parcels > 1 ? "Covers " + row.parcels + " LoanID parcels" : null;
   row.addr = prettyAddr(o.addr);
   return row;
+}
+/* the deed owner's own name: the deed_owner contact cards (LoanID's Reonomy deed entity) of these LoanID records */
+function deedNames(D, refs) {
+  var out = [];
+  if (!D.C) return out;
+  refs.forEach(function (r) { (D.cardsByRef.get(r) || []).forEach(function (i) { var c = D.C.rows[i]; if (D.C.get(c, "src") === "loanid" && D.C.get(c, "field") === "deed_owner" && D.C.get(c, "name")) out.push(D.C.get(c, "name")); }); });
+  return out;
+}
+/* two sale rows are one sale: dates within 7 days, and the price within 0.5% or the same buyer or seller (critic B3) */
+function sameSale(a, b) {
+  if (!a.date || !b.date || Math.abs(days(a.date, b.date)) > 7) return false;
+  if (a.price && b.price && Math.abs(a.price - b.price) <= 0.005 * Math.max(a.price, b.price)) return true;
+  var ba = coKey(a.buyer), bb = coKey(b.buyer), sa = coKey(a.seller), sb = coKey(b.seller);
+  return !!((ba && ba === bb) || (sa && sa === sb));
+}
+/* critic B4: a price per unit under 35% of the sale before it, within 24 months, is most likely a partial interest or a
+   share of a portfolio: the row says so and shows no per-unit figure. `rows` newest first. */
+function partialPrices(rows) {
+  rows.forEach(function (r, i) {
+    if (!r.date || !r.price || r.portfolio) return;
+    var ppu = r.ppu || (r.units ? r.price / r.units : null); if (!ppu) return;
+    for (var j = i + 1; j < rows.length; j++) {
+      var p = rows[j]; if (!p.date || !p.price || p.portfolio) continue;
+      var gap = days(p.date, r.date); if (gap == null || gap > 730) return;
+      var pp = p.ppu || (p.units ? p.price / p.units : null); if (!pp) return;
+      if (ppu < 0.35 * pp) { var mo = Math.max(1, Math.round(gap / 30.44)); r.partial = {prevPrice: p.price, prevDate: p.date, months: mo, note: "Price looks partial (" + (gap < 45 ? gap + (gap === 1 ? " day" : " days") : mo + (mo === 1 ? " month" : " months")) + " after a " + money(p.price) + " sale)"}; }
+      return;
+    }
+  });
+}
+/* critic B5: TOPA Tracker sometimes lists one filing twice (same type, date, units, price and parties): one row that says so */
+function mergeTopaTwins(fil) {
+  var out = [], by = new Map();
+  fil.forEach(function (f) {
+    var k = [f.tab, f.date, f.units, f.price, f.type, NM.key(f.buyer), NM.key(f.seller), NM.key(f.addr)].join("|"), t = by.get(k);
+    if (t && f.date) { (t.twins = t.twins || []).push(f.ref); return; }
+    by.set(k, f); out.push(f);
+  });
+  return out;
 }
 function ownerBrief(D, R, today) {
   var o = R.o;
@@ -1355,7 +1552,7 @@ function owner(D, ref, opt) {
       marketName: MARKET[x.market] || x.market, city: x.city, units: x.units, grain: x.grain,
       balance: L ? L.balance : null, blanket: b ? {n: b.n, name: b.name, key: b.key} : null, loanKey: b ? b.key : lid, mat: L ? L.mat : null, matDays: L && L.mat ? days(today, L.mat) : null,
       score: L ? L.score : null, tier: L ? L.tier : null, sale_date: L ? L.sale_date : null, deedOwner: L ? prettyName(L.owner) : null, deedRaw: L ? L.owner : null,
-      watchRef: canon(D, x.ref)};
+      watchRef: canon(D, x.ref), lidAddr: L ? L.addr || null : null};
   });
   me.buildings = bl;
   /* known debt: Owner 360's figure when it has one, else LoanID's balances with each loan counted once */
@@ -1372,16 +1569,17 @@ function owner(D, ref, opt) {
   ev = ev.filter(function (e) { var k = (e.prop_ref || e.addr || e.property) + "|" + e.date + "|" + e.type; if (evSeen.has(k)) return false; evSeen.add(k); return true; });
   ev.forEach(function (e) {
     if (!e.prop_ref) return;
-    var lid = null; D.edges(e.prop_ref).forEach(function (x) { if (!lid && x[1] === "same" && toolOfRef(x[0]) === "loanid") lid = x[0]; });
-    e.lidRef = lid;
+    var lid = null; D.edges(e.prop_ref).forEach(function (x) { if (!lid && x[1] === "same" && toolOfRef(x[0]) === "loanid" && D.byRef.has(x[0])) lid = x[0]; });
+    e.lidRef = lid; e.lidAddr = lid ? D.rec(lid).o.addr || null : null;
   });
   me.events = ev;
-  me.deeds = NM.deeds(bl.map(function (b) { return b.deedRaw; }), o.name);
+  /* each building's deed entity (the deed_owner card), else LoanID's owner for it (critic B1) */
+  me.deeds = NM.deeds([].concat.apply([], bl.map(function (b) { var dn = b.lidRef ? deedNames(D, [b.lidRef]) : []; return dn.length ? dn : [b.deedRaw]; })), o.name);
   var nx = ev.filter(function (e) { return e.type === "mat"; })[0];
   me.nextMat = nx ? {date: nx.date, where: nx.property || nx.addr, ref: nx.lidRef || nx.prop_ref} : null;
   me.loanProv = provOf(D, "loanid", Object.keys(lidMarkets).length === 1 ? Object.keys(lidMarkets)[0] : null);
   me.detailRefs = [R.ref];
-  me.contacts = contactsModel(D, R.ref);
+  me.contacts = contactsModel(D, R.ref, null, opt.point);
   me.entities = (D.ents.get(R.ref) || []).slice();
   me.watchItems = bl.map(function (b) { var W = D.rec(b.watchRef); return {ref: b.watchRef, label: W ? shortAddr(W.o.addr) || b.addr || "" : b.addr || "", kind: "building", addr: W ? W.o.addr || "" : b.addr || ""}; })
     .filter(function (it, i, a) { return a.findIndex(function (x) { return x.ref === it.ref; }) === i; });
@@ -1437,7 +1635,7 @@ function todayModel(D, opt) {
   var A = D.asOf(), sun = sundayOf(today), K = todayKept(D, today);
   var provs = {
     topa_new: function () { var t = (A.topa || {}).latest_week; var p = provOf(D, "topa"); p.text = "TOPA Tracker, report week of " + (mdy(t) || "unknown") + (p.stale ? ", " + p.age + " days old" : ""); return p; },
-    lid_maturity: function () { var p = provOf(D, "loanid"); p.text = p.text.replace(/^LoanID data/, "LoanID, data") + ". 30 days back to 180 days ahead"; return p; },
+    lid_maturity: function () { var p = provOf(D, "loanid"); p.text += ". 30 days back to 180 days ahead"; return p; },
     lid_recorder: function () { var p = provOf(D, "loanid", "dc"); p.text = "DC recorder, last 45 days. " + p.text; return p; },
     miq_listing_new: function () { var p = provOf(D, "marketiq"); p.text = "MarketIQ, added since " + mdy(sun); return p; },
     miq_info_new: function () { var p = provOf(D, "marketiq"); p.text = "MarketIQ, new since " + mdy(sun); return p; },
@@ -1478,8 +1676,8 @@ function todayItem(D, it, today) {
     x.what = dd > 0 ? "Loan matures in " + dd + (dd === 1 ? " day" : " days") : dd === 0 ? "Loan matures today" : "Loan matured " + (-dd) + (dd === -1 ? " day ago" : " days ago");
     x.faint = prettyLender(o.lender);
     var b = blanketIndex(D).loan.get(it.ref);
-    x.figK = "Balance"; x.fig = money(o.balance); x.figNone = o.balance == null ? "not reported" : null; x.figNote = b ? blanketNote(b) : null; x.when = "Due " + mdy(it.date);
-    x.tier = o.tier; x.score = o.score;
+    x.figK = "Balance"; x.fig = money(o.balance); x.figNone = o.balance == null ? "not reported" : null; x.figNote = b ? blanketNote(b) : null; x.when = (dd != null && dd < 0 ? "Matured " : "Due ") + mdy(it.date);   /* critic B9 */
+    x.tier = o.tier; x.score = o.score; x.dueDays = dd;
   } else if (it.kind === "lid_recorder") {
     x.what = String(it.sub || "").split(" · ")[0] || "Recorder filing";
     x.fig = u; x.when = when("Recorded");
@@ -1506,7 +1704,7 @@ function todayItem(D, it, today) {
     x.faint = ow ? prettyName(ow.o.name) : null;
     x.ownerRef = ow ? ow.ref : null;
     x.fig = P && P.units != null ? int(P.units) + (P.units === 1 ? " unit" : " units") : "";
-    var verb = EV_WHEN[it.type] || "On";
+    var verb = it.type === "mat" && dd != null && dd < 0 ? "Matured" : EV_WHEN[it.type] || "On";
     x.when = dd === 0 ? verb + " today" : verb + " " + mdy(it.date);
   }
   /* a row whose building is in LoanID opens the LoanID page (the same building, one page) */
@@ -1515,6 +1713,8 @@ function todayItem(D, it, today) {
     if (same && R.t === "o360p") x.open = same;
   }
   x.watchRef = canon(D, it.ref);
+  x.lidAddr = {};
+  [it.ref, x.open].forEach(function (r) { if (/^lid:/.test(r) && D.rec(r)) x.lidAddr[r] = D.rec(r).o.addr || null; });
   x.call = contactBrief(D, x.open);
   x.watchRefs = uniq([it.ref, x.watchRef].concat(D.edges(it.ref).filter(function (e) { return e[1] !== "possible"; }).map(function (e) { return e[0]; })));
   x.label = x.addr;
@@ -1584,27 +1784,63 @@ function watchRow(D, it, res, b, today) {
   var L = rec.loan.items[0] || null, ow = rec.owner.owners[0] || null;
   row.title = rec.title; row.place = rec.placeShort; row.open = rec.ref;
   row.owner = ow ? ow.name : (rec.owner.deed[0] || null);
+  row.sold = rec.soldAfter ? {date: rec.soldAfter.date, buyer: prettyName(rec.soldAfter.buyer)} : null;
   row.ownerRef = ow ? ow.ref : null;
   row.units = rec.units.used ? rec.units.used.units : null;
   row.unitsTool = rec.units.used ? rec.units.used.tool : null;
   row.balance = L ? L.balance : null; row.blanket = L ? L.blanket : null; row.mat = L ? L.mat : null; row.matDays = L ? L.matDays : null; row.score = L ? L.score : null; row.tier = L ? L.tier2 : null;
   row.lidRef = L ? L.ref : null;
+  row.lidAddr = L ? rec.detailAddr[L.ref] || null : null;
   row.call = contactBrief(D, rec.ref);
   row.filings = rec.filings.items.length;
   row.listings = rec.listings.items.length;
   /* latest event: the newest dated thing that happened (not a date ahead) across the tools, the DC recorder included */
   var ev = [];
-  rec.filings.items.forEach(function (f) { if (f.date) ev.push({date: f.date, text: f.tabTitle + " filed " + mdy(f.date)}); });
-  rec.listings.items.forEach(function (l) { if (l.on_market) ev.push({date: l.on_market, text: "Listed" + (l.ask ? " at " + money(l.ask) : "") + " " + mdy(l.on_market)}); if (l.sold) ev.push({date: l.sold, text: "Listing closed " + mdy(l.sold)}); });
-  rec.sales.items.forEach(function (s) { if (s.date) ev.push({date: s.date, text: "Sold" + (s.price ? " for " + money(s.price) : "") + " " + mdy(s.date)}); });
+  /* each event names the record it is from (ref), so the page can open it in its tool; near: the tool lands on the
+     property, not on the event itself (a recorder filing or a matured loan are listed in LoanID's property panel) */
+  rec.filings.items.forEach(function (f) { if (f.date) ev.push({date: f.date, text: f.tabTitle + " filed " + mdy(f.date), ref: f.ref}); });
+  rec.listings.items.forEach(function (l) { if (l.on_market) ev.push({date: l.on_market, text: "Listed" + (l.ask ? " at " + money(l.ask) : "") + " " + mdy(l.on_market), ref: l.ref}); if (l.sold) ev.push({date: l.sold, text: "Listing closed " + mdy(l.sold), ref: l.sale_ref || l.ref}); });
+  rec.sales.items.forEach(function (s) { if (s.date) ev.push({date: s.date, text: "Sold" + (s.price ? " for " + money(s.price) : "") + " " + mdy(s.date), ref: s.ref, addr: /^lid:/.test(s.ref) && D.rec(s.ref) ? D.rec(s.ref).o.addr : null}); });
   var RE = recorderEvents(D);
-  rec.loan.items.forEach(function (l) { (RE.get(l.ref) || []).forEach(function (x) { ev.push({date: x.date, text: (String(x.sub || "").split(" · ")[0] || "Recorder filing") + ", recorded " + mdy(x.date)}); }); });
-  if (L && L.mat && L.matDays != null && L.matDays < 0) ev.push({date: L.mat, text: "Loan matured " + mdy(L.mat)});
+  rec.loan.items.forEach(function (l) { (RE.get(l.ref) || []).forEach(function (x) { ev.push({date: x.date, text: (String(x.sub || "").split(" · ")[0] || "Recorder filing") + ", recorded " + mdy(x.date), ref: l.ref, near: true, addr: rec.detailAddr[l.ref] || null}); }); });
+  if (L && L.mat && L.matDays != null && L.matDays < 0) ev.push({date: L.mat, text: "Loan matured " + mdy(L.mat), ref: L.ref, near: true, addr: rec.detailAddr[L.ref] || null});
   ev = ev.filter(function (e) { return isDate(e.date) && e.date <= today; }).sort(function (a, c) { return c.date.localeCompare(a.date); });
   row.latest = ev[0] || null;
   if (row.latest && it.at) row.latest.before = row.latest.date < etDateOfTs(it.at);
   row.related = [rec.ref].concat(rec.links.items.filter(function (l) { return l.tier !== "possible"; }).map(function (l) { return l.ref; }));
   return row;
+}
+
+/* links.md 9: Owner 360's property drawer has a "TOPA Tracker" button that opens TOPA's home page and a "LoanID"
+   button that carries only an address (O:3296-3297). For the property open there, the index knows the building's own
+   records: its LoanID parcel by the SAME tier (never stronger than the index says), and its TOPA filings (same or part
+   of). The page decides what to open with them. */
+function toolLinks(D, ref) {
+  var R = D.rec(ref); if (!R) return {ok: true, lid: [], topa: [], rec: null};
+  var lid = [], topa = [];
+  D.edges(ref).forEach(function (e) {
+    if (!D.byRef.has(e[0])) return;
+    if (e[1] === "same" && toolOfRef(e[0]) === "loanid") lid.push({ref: e[0], addr: D.rec(e[0]).o.addr || null});
+    if ((e[1] === "same" || e[1] === "partof") && /^topa:/.test(e[0]) && !/^topa:comps\//.test(e[0])) topa.push(e[0]);
+  });
+  return {ok: true, lid: lid, topa: uniq(topa), rec: canon(D, ref)};
+}
+
+/* JOB 3 (worker/CONTRACT.md "not in the current snapshot"): LoanID re-keyed a property, so /terminal/detail no longer
+   knows the id the index has. The current id for the building, from rec_loanid itself: a record whose `was` names this
+   id (when the index carries `was`), then the other records of the same market at this record's address or one of its
+   other addresses (`alt`), or whose other addresses include this one. At most 9, so one more POST asks them all. */
+function lidCurrent(D, ref) {
+  var R = D.rec(ref); if (!R || R.t !== "lid") return [];
+  var T = D.T.lid, o = R.o, mk = o.market, st = String(o.st || {dc: "DC", hampton: "VA"}[mk] || "MD").toUpperCase(), pre = "lid:" + mk + ":", out = [];
+  var keysOf = function (a) { var p; try { p = AK.parseAddress(String(a || ""), {}); } catch (e) { p = []; } return p.filter(function (x) { return x.nums.length; }).map(function (x) { return st + "|" + AK.keyString(x); }); };
+  var mine = []; [o.addr].concat(o.alt || []).forEach(function (a) { keysOf(a).forEach(function (k) { if (mine.indexOf(k) < 0) mine.push(k); }); });
+  var put = function (r) { if (r !== R.ref && r.indexOf(pre) === 0 && out.indexOf(r) < 0) out.push(r); };
+  if (T.ix.was != null) T.rows.forEach(function (r) { var w = T.get(r, "was"); if (w && T.get(r, "market") === mk && String(w).split(/[\s,]+/).indexOf(String(o.id)) >= 0) put(r[0]); });
+  var M = akIndex(D);
+  mine.forEach(function (k) { (M.get(k) || []).forEach(put); });
+  T.rows.forEach(function (r) { var alt = T.get(r, "alt"); if (alt && alt.length && T.get(r, "market") === mk && alt.some(function (a) { return keysOf(a).some(function (k) { return mine.indexOf(k) >= 0; }); })) put(r[0]); });
+  return out.slice(0, 9);
 }
 
 /* ============================================================================================ IndexedDB cache */
@@ -1796,11 +2032,13 @@ var OPS = {
   },
   search: function (m) { if (!S.cur) return {ok: true, q: m.q, groups: [], loading: true, ms: 0}; var r = search(S.cur, m.q, {group: m.group, limit: m.limit}); r.ok = true; return r; },
   suggest: function (m) { if (!S.cur) return {ok: true}; var r = suggest(S.cur, m.q); r.ok = true; return r; },
-  record: function (m) { if (!S.cur || !S.cur.tools.loanid) return {ok: false, loading: true}; return record(S.cur, m.ref, {today: m.today, shelf: m.shelf, contacts: true}); },
-  contacts: function (m) { if (!S.cur) return {ok: false, loading: true}; return contactsModel(S.cur, m.ref, m.detail || null); },
-  callList: function (m) { if (!S.cur) return {ok: false, loading: true}; return {ok: true, rows: callList(S.cur, m.items || [])}; },
+  record: function (m) { if (!S.cur || !S.cur.tools.loanid) return {ok: false, loading: true}; return record(S.cur, m.ref, {today: m.today, shelf: m.shelf, contacts: true, point: m.point}); },
+  contacts: function (m) { if (!S.cur) return {ok: false, loading: true}; return contactsModel(S.cur, m.ref, m.detail || null, m.point); },
+  callList: function (m) { if (!S.cur) return {ok: false, loading: true}; var r = callList(S.cur, m.items || [], {parties: !!m.parties}); r.ok = true; return r; },
   today: function (m) { if (!S.cur) return {ok: false, loading: true}; return todayModel(S.cur, {today: m.today}); },
   watch: function (m) { if (!S.cur || !S.cur.tools.loanid) return {ok: false, loading: true}; var r = watchRows(S.cur, m.items || [], {today: m.today}); return {ok: true, rows: r.rows, rekey: r.rekey}; },
+  toolLinks: function (m) { if (!S.cur) return {ok: false}; return toolLinks(S.cur, m.ref); },
+  lidCurrent: function (m) { if (!S.cur) return {ok: false}; return {ok: true, refs: lidCurrent(S.cur, m.ref)}; },
   resolve: function (m) { if (!S.cur) return {ok: false}; return {ok: true, items: (m.items || []).map(function (it) { return resolveWatch(S.cur, it); })}; },
   label: function (m) { if (!S.cur) return {ok: false}; return {ok: true, items: (m.refs || []).map(function (r) { var R = S.cur.rec(r); return R ? {ref: R.ref, title: refLabel(S.cur, r).title, addr: R.o.addr || "", t: R.t} : {ref: r, missing: true}; })}; },
   raw: function (m) { if (!S.cur) return {ok: false}; return {ok: true, items: (m.refs || []).map(function (r) { var R = S.cur.rec(r); return R ? R.o : null; }), edges: (m.refs || []).map(function (r) { return S.cur.edges(r); })}; },

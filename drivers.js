@@ -89,7 +89,7 @@ T.loanid = {
      parcel at a shared address: the link carries the address only when there is no id, and the driver itself picks
      by address only when the id is absent and exactly one record has that address (select). */
   url: function (t) {
-    if (!t || !t.market) return this.path;
+    if (!t || !t.market || this.markets.indexOf(t.market) < 0) return this.path;
     var id = t.id != null && t.id !== "";
     return this.path + "?m=" + enc(t.market) + (id ? "&p=" + enc(t.id) : "") + (!id && t.addr ? "&a=" + enc(t.addr) : "");
   },
@@ -217,6 +217,10 @@ T.loanid = {
     var ok = await ctx.wait(function () { return self.same(w, t); }, 4000);
     return ok ? {ok: true, how: "inplace"} : {ok: false, how: "failed", note: "LoanID did not open the property drawer"};
   },
+  /* something of the tool's own that Esc closes (a filter popover, closePops L:3806-3841) or a field being typed in, or
+     the upload modal: Esc then belongs to the tool. LoanID's Esc never closes the property drawer, so an open drawer
+     does not count: Esc there goes back to the page LoanID was opened from. */
+  overlay: function (w) { try { if (w.document.querySelector("#filterBar .fp.open")) return true; } catch (e) {} return this.busy(w); },
   onDocument: function (w) {
     /* our own readiness signal (see loaded()) */
     w.addEventListener("lid:loaded", function () { try { w.__mtLid = w.GS_REGION; } catch (e) {} });
@@ -270,6 +274,9 @@ T.owner360 = {
       return ix;
     } catch (e) { return -1; }
   },
+  /* rec.o360Prop is the property whose drawer is open: set by open() below and by the wrapper onDocument puts around
+     the tool's own openProp (O:3222), so a property the user opened inside Owner 360 is known too (its TOPA and LoanID
+     buttons, O:3296-3297, then open that building's own records) */
   current: function (w, rec) {
     try {
       if (has(w, "drawer", "open") && rec && rec.o360Prop && w.PROP_BY_ID[rec.o360Prop]) return {prop: rec.o360Prop, ref: "o360p:" + rec.o360Prop};
@@ -302,12 +309,38 @@ T.owner360 = {
     ctx.rec.o360Prop = null;
     return (await ctx.wait(function () { return self.same(w, t, ctx.rec); }, 3000)) ? {ok: true, how: "inplace"} : {ok: false, how: "failed", note: "Owner 360 did not open the owner"};
   },
+  /* openProp (O:3222) is a top-level function declaration: the global property can be wrapped and the tool's own calls
+     (its map, lists and search) go through the wrapper. openProp never touches the owner (O:3222-3301), and the drawer
+     it fills stays that property's until it closes. Installed once the tool's script has run. */
+  onDocument: function (w, d, rec) {
+    var wrap = function () {
+      try {
+        if (typeof w.openProp === "function" && !w.openProp.__mt) {
+          var op = w.openProp, f = function (id) { if (rec && w.PROP_BY_ID && w.PROP_BY_ID[id]) rec.o360Prop = id; return op.apply(this, arguments); };
+          f.__mt = true; w.openProp = f;
+        }
+      } catch (e) {}
+    };
+    if (d.readyState === "complete") wrap(); else w.addEventListener("load", wrap);
+    d.addEventListener("DOMContentLoaded", wrap);
+  },
+  /* after the owner is open: {focus:"notes"} brings the team-note box (#nText, O:3317) into view and puts the cursor
+     there, for "Add a note in Owner 360" */
+  after: function (w, t) {
+    if (!t || t.focus !== "notes" || t.prop) return;
+    try { var n = $(w, "nText"); if (n) { n.scrollIntoView({block: "center"}); n.focus({preventScroll: true}); } } catch (e) {}
+  },
+  /* Esc closes the drawer and the modal (O:3764): while one is open, Esc is the tool's */
+  overlay: function (w) { return focusedInput(w) || has(w, "drawer", "open") || has(w, "modal", "open"); },
   /* the profile map is Leaflet (_omap O:2833, O:3057); fitBounds/setView are safe at 0x0, invalidate on show anyway */
   onShow: function (w, rec, ctx) {
     try { if (w._omap && w._omap.invalidateSize) w._omap.invalidateSize(); } catch (e) {}
     if (ctx.hiddenMs >= 10000 && fn(w, "poll")) { try { w.poll(); } catch (e) {} }   /* async function poll, O:3679 */
   },
-  busy: function (w) { return focusedInput(w) || has(w, "modal", "open"); },   /* #modal O:878, openModal O:3481 */
+  /* #modal O:878, openModal O:3481; a team note typed in #nText is saved only by "Add note" (O:3317, O:3334), so it
+     counts while the field is not focused too (second browser review N5) */
+  busy: function (w) { return focusedInput(w) || has(w, "modal", "open") || !!String(($(w, "nText") || {}).value || "").trim(); },
+  busyText: function (w) { return String(($(w, "nText") || {}).value || "").trim() ? "Owner 360 has a team note typed that is not saved yet." : null; },
   /* owners.json changes are only toasted by poll() (O:3687); compare with the manifest instead */
   stale: async function (w, rec, ctx) {
     var had = w.S && w.S.files && w.S.files["owners.json"]; if (!had) return false;   /* S.files O:3658 */
@@ -333,7 +366,7 @@ T.topa = {
      TOPA's own 760 px rule (T:565) moved up. Titles for the icon-only tabs are added in onDocument. */
   css: "#authGate{display:none!important}#signOutBtn{display:none!important}@media (max-width:1380px){nav.tabs .tl{display:none!important}}",
   gateId: "authGate",
-  deepOk: function (t) { return !(t && t.id); },   /* no URL opens a single filing (T:1561, CLAUDE.md:224) */
+  deepOk: function (t) { return !(t && (t.id || t.comp)); },   /* no URL opens a single filing or comp (T:1561, CLAUDE.md:224) */
   cadence: 21,
   /* index.json's "updated" (the last import, T:1526), the date Owner 360 also quotes for TOPA (O:3492) */
   asOf: function (w) { try { var d = dayOf(w.S.index.updated); return d ? {date: d, label: "Updated"} : null; } catch (e) { return null; } },
@@ -347,17 +380,20 @@ T.topa = {
     var m = missing(w, ["setView", "selectSheet", "openRow", "closeDrawer", "findRow", "ensureSheet", "poll", "S"], ["drawer", "boot", "authGate"]);
     return {ok: !m.length, missing: m};
   },
-  /* S.drawer = {slug,id} while a filing's side panel is open (T:2763, closed T:2766) */
+  /* S.drawer = {slug,id} while a filing's side panel is open (T:2763, closed T:2766); {comp:id} while a sales comp's
+     panel is open (openComp T:2899-2901) */
   current: function (w) {
     try {
       var d = w.S.drawer;
       if (d && d.slug && d.id && has(w, "drawer", "open")) return {slug: d.slug, id: d.id, ref: "topa:" + d.slug + "/" + d.id};
+      if (d && d.comp && d.comp !== "new" && has(w, "drawer", "open")) return {view: "comps", comp: d.comp, ref: "topa:comps/" + d.comp};
       return {view: w.S.view, slug: w.S.view === "table" ? w.S.sheet : undefined, ref: null};
     } catch (e) { return null; }
   },
   same: function (w, t) {
     if (!t || (!t.slug && !t.view)) return this.ready(w);
     try {
+      if (t.comp) { var dc = w.S.drawer; return !!(dc && dc.comp === t.comp && has(w, "drawer", "open")); }
       if (t.id) { var d = w.S.drawer; return !!(d && d.slug === t.slug && d.id === t.id && has(w, "drawer", "open")); }
       if (t.slug) return w.S.view === "table" && w.S.sheet === t.slug;
       return w.S.view === t.view;
@@ -371,6 +407,14 @@ T.topa = {
   open: async function (w, t, ctx) {
     var self = this;
     if (!t || (!t.slug && !t.view)) return {ok: true, how: "shown"};
+    /* one closing comp: its own panel (openComp T:2899), on whatever view TOPA shows; an id that is not in S.comps
+       would open an empty "comp" panel, so it is checked first */
+    if (t.comp) {
+      var known = false; try { known = (w.S.comps || []).some(function (c) { return c && c.id === t.comp; }); } catch (e) {}
+      if (!known || !fn(w, "openComp")) return {ok: false, how: "failed", note: "That closing is no longer in TOPA's sales comps"};
+      try { if (w.S.drawer) w.closeDrawer(); w.openComp(t.comp); } catch (e) { return {ok: false, how: "failed", note: "TOPA navigation threw: " + e.message}; }
+      return (await ctx.wait(function () { return self.same(w, t); }, 3000)) ? {ok: true, how: "inplace"} : {ok: false, how: "failed", note: "TOPA did not open the comp"};
+    }
     try {
       if (t.slug && t.id) { if (w.S.drawer) w.closeDrawer(); w.openRow(t.slug, t.id); }
       else if (t.slug) {
@@ -401,13 +445,23 @@ T.topa = {
   busy: function (w) {
     try {
       var d = w.S && w.S.drawer, open = has(w, "drawer", "open");
-      return focusedInput(w) || !!w.document.querySelector("td.editing") || has(w, "modal", "open") || !!(open && d && (d.newRow || d.comp === "new"));
+      return focusedInput(w) || !!w.document.querySelector("td.editing") || has(w, "modal", "open") || !!(open && d && (d.newRow || d.comp === "new")) || this.compEdited(w);
+    } catch (e) { return false; }
+  },
+  /* an existing comp's panel holds its fields until Save (T:2912): a field that differs from what the panel opened with */
+  compEdited: function (w) {
+    try {
+      var d = w.S.drawer; if (!d || !d.comp || d.comp === "new" || !has(w, "drawer", "open")) return false;
+      return [].some.call(w.document.querySelectorAll("#drB [data-f]"), function (f) { return f.value !== f.defaultValue; }) ||
+        [].some.call(w.document.querySelectorAll("#drB select"), function (s) { return [].some.call(s.options, function (o) { return o.selected !== o.defaultSelected; }); });
     } catch (e) { return false; }
   },
   busyText: function (w) {
-    try { var d = w.S.drawer; if (d && d.newRow) return "TOPA Tracker has a new row open that is not saved yet."; if (d && d.comp === "new") return "TOPA Tracker has a new sales comp open that is not saved yet."; } catch (e) {}
+    try { var d = w.S.drawer; if (d && d.newRow) return "TOPA Tracker has a new row open that is not saved yet."; if (d && d.comp === "new") return "TOPA Tracker has a new sales comp open that is not saved yet."; if (this.compEdited(w)) return "TOPA Tracker has a sales comp with changes that are not saved yet."; } catch (e) {}
     return null;
   },
+  /* Esc closes the modal, else the drawer (T:3654), and the right-click menu (T:3328) */
+  overlay: function (w) { return focusedInput(w) || has(w, "drawer", "open") || has(w, "modal", "open") || has(w, "ctxMenu", "open") || !!(w.document && w.document.querySelector("td.editing")); },
   stale: async function () { return false; },   /* polls every 20 s (T:1390) and re-reads every changed file (T:1396-1420) */
   parseLink: function (u) {
     var m = /^#(map|dash|pipe|table|comps|reports|review)(?:\/([a-z0-9]+))?/.exec(u.hash || "");
@@ -475,7 +529,12 @@ T.marketiq = {
     return (await ctx.wait(function () { return self.same(w, t); }, 3000)) ? {ok: true, how: "inplace"} : {ok: false, how: "failed", note: "MarketIQ did not open the record"};
   },
   onShow: function (w, rec, ctx) { if (ctx.hiddenMs >= 10000 && fn(w, "poll")) { try { w.poll(); } catch (e) {} } },   /* async function poll Q:1372 */
-  busy: function (w) { return focusedInput(w) || has(w, "modal", "open"); },
+  /* the unit-mix editor (S._mixEdit) holds its rows until "Save unit mix"; openRec resets it (Q:2940, Q:3114-3120) */
+  mixEditing: function (w) { try { var r = $(w, "rec"); return !!(w.S && w.S._mixEdit && r && !r.hidden); } catch (e) { return false; } },
+  busy: function (w) { return focusedInput(w) || has(w, "modal", "open") || this.mixEditing(w); },
+  busyText: function (w) { return this.mixEditing(w) ? "MarketIQ has a unit mix being edited that is not saved yet." : null; },
+  /* Esc closes the full-screen record (Q:3266), the modal, else the drawer (Q:4001), and the combo pickers (Q:3970) */
+  overlay: function (w) { return focusedInput(w) || this.recOpen(w) || has(w, "drawer", "open") || has(w, "modal", "open") || !!(w.document && w.document.querySelector(".cselp")); },
   stale: async function () { return false; },   /* polls every 20 s and re-derives on change (Q:1370-1395) */
   parseLink: function (u) {
     var l = u.searchParams.get("l"), s = u.searchParams.get("s");
@@ -491,7 +550,8 @@ T.mamfdeals = {
   /* everything is in the hash: #/sales?d=<saleId> opens one sale on any route (M:435-447, M:460, M:481) */
   url: function (t) {
     if (t && t.id) return this.path + "#/sales?d=" + enc(t.id);
-    if (t && t.view) return this.path + "#/" + String(t.view).replace(/^#?\/?/, "");
+    var v = t && t.view ? String(t.view).replace(/^#?\/?/, "") : "";
+    if (VIEW_RX.test(v)) return this.path + "#/" + v;   /* a route name, never free text in the hash (S5) */
     return this.path;
   },
   ref: function (t) { return t && t.id ? "md:" + t.id : null; },
@@ -551,7 +611,15 @@ T.mamfdeals = {
     var a = $(w, "app"), first = a && a.firstElementChild, dw = this.sheet(w);
     if (first) first.__mtStale = 1;
     if (dw) dw.__mtStale = 1;
-    try { w.location.replace(w.location.pathname + w.location.search + this.url(t).slice(this.path.length)); } catch (e) { return {ok: false, how: "failed", note: "MAMF Deals navigation threw: " + e.message}; }
+    /* MAMF Deals rewrites its own address with history.replaceState (syncUrl, M:453-456), so the hash can already name
+       the sale asked for while another one is on screen; replacing the address with itself fires no hashchange. Then
+       its router (onRoute, M:2242) is run on the address as it is. */
+    var to = w.location.pathname + w.location.search + this.url(t).slice(this.path.length), same = false;
+    try { same = w.location.pathname + w.location.search + w.location.hash === to; } catch (e) {}
+    try {
+      w.location.replace(to);
+      if (same) w.dispatchEvent(new w.HashChangeEvent("hashchange", {oldURL: w.location.href, newURL: w.location.href}));
+    } catch (e) { return {ok: false, how: "failed", note: "MAMF Deals navigation threw: " + e.message}; }
     var routed = await ctx.wait(function () { var f = a.firstElementChild; return !!(f && !f.__mtStale); }, 5000);
     if (!routed) return {ok: false, how: "failed", reload: true, note: "MAMF Deals did not route"};
     if (!t.id) return {ok: true, how: "inplace"};
@@ -568,6 +636,8 @@ T.mamfdeals = {
   },
   onShow: function () {},
   busy: function (w) { var d = $(w, "imp"); return focusedInput(w) || !!(d && d.open); },   /* import <dialog id="imp"> Mi:67 */
+  /* Esc closes the sale drawer (M:2256) */
+  overlay: function (w) { return this.busy(w) || this.drawerOpen(w); },
   /* MAMF Deals never polls (no setInterval in app.js). Compare the manifest it booted with (captured by the shell's
      fetch guard from /mamfdeals/manifest?load=1, M:2229) with the current one. */
   stale: async function (w, rec, ctx) {
@@ -579,20 +649,24 @@ T.mamfdeals = {
   parseLink: function (u) {
     var h = u.hash || "", i = h.indexOf("?"), d = i < 0 ? null : new URLSearchParams(h.slice(i + 1)).get("d");
     if (d) return {id: d};
+    /* only a route name ("sales", "owners/<id>"): MAMF Deals reads a token from [#&]auth= anywhere in its hash (M:2275),
+       so a link's free text never reaches the frame's address (security check S5) */
     var v = h.replace(/^#\/?/, "").split("?")[0];
-    return v ? {view: v} : {};
+    return VIEW_RX.test(v) ? {view: v} : {};
   }
 };
+var VIEW_RX = /^[a-z]+(\/[a-z0-9-]+)?$/;
 
 /* ============================================================================================ refs + links */
 var ORDER = ["loanid", "owner360", "topa", "marketiq", "mamfdeals"];
 
 function parseRef(ref) {
   var s = String(ref || ""), m;
-  if ((m = /^lid:([a-z]+):(.+)$/.exec(s))) return {tool: "loanid", target: {ref: s, market: m[1], id: m[2]}};
+  /* a LoanID ref names one of LoanID's five markets, or it is not a ref (review nit: ?r=lid:javascript:x built a frame URL) */
+  if ((m = /^lid:([a-z]+):(.+)$/.exec(s))) return T.loanid.markets.indexOf(m[1]) >= 0 ? {tool: "loanid", target: {ref: s, market: m[1], id: m[2]}} : null;
   if ((m = /^o360p:(.+)$/.exec(s))) return {tool: "owner360", target: {ref: s, prop: m[1]}};
   if ((m = /^o360:(.+)$/.exec(s))) return {tool: "owner360", target: {ref: s, id: m[1]}};
-  /* a TOPA comp has no row drawer: it opens TOPA's Sales Comps view (INDEX_FORMAT.md "Refs") */
+  /* a TOPA closing comp: TOPA boots on its Sales Comps view (#comps) and the driver opens that comp's own panel (openComp) */
   if ((m = /^topa:comps\/(.+)$/.exec(s))) return {tool: "topa", target: {ref: s, view: "comps", comp: m[1]}};
   if ((m = /^topa:([a-z0-9]+)\/(.+)$/.exec(s))) return {tool: "topa", target: {ref: s, slug: m[1], id: m[2]}};
   if ((m = /^miq:([ls]):(.+)$/.exec(s))) return {tool: "marketiq", target: {ref: s, kind: m[1], id: m[2]}};
@@ -606,7 +680,10 @@ function matchUrl(u, here) {
   for (var i = 0; i < ORDER.length; i++) {
     var d = T[ORDER[i]];
     if (u.pathname === d.path || u.pathname.indexOf(d.path) === 0 && /^(index\.html)?$/.test(u.pathname.slice(d.path.length))) {
-      var t = d.parseLink(u) || {}; t.ref = d.ref(t) || undefined;
+      var t = d.parseLink(u) || {};
+      /* nothing from a link that carries auth= goes on to a frame's address (S5) */
+      Object.keys(t).forEach(function (k) { if (typeof t[k] === "string" && /auth(=|%3d)/i.test(t[k])) delete t[k]; });
+      t.ref = d.ref(t) || undefined;
       return {tool: d.id, target: t};
     }
   }

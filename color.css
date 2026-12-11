@@ -1,0 +1,160 @@
+/* MAMF Terminal colour, treatment B (medium), shipped. index.html loads this file AFTER site/app.css; override rules only.
+   Sticky tinted section bands in the tool colour, fact icons and source names in the tool colour.
+   Design notes, palette and contrast: design/color/README.md. Started as design/color/color-b.css (since changed: DESIGN.md
+   sections 15 and 16). To switch to treatment A or C, replace this file with design/color/color-a.css or color-c.css (all three read the same hooks). */
+
+/* ---------------------------------------------------------------- tool identity: tokens (shared by A, B and C)
+   One colour per source tool. Each has an ink (text, icons, rules: 6.2:1 or better on white), and three grounds mixed
+   from the ink and white: -1 = 5% ink (section grounds), -2 = 10% ink (header bands), -3 = 16% ink (stronger bands, C
+   only), and -line = 30% ink (rules). The Terminal's own sections (Who to call, In other tools) use a Greysteel slate. */
+:root {
+  --mt-c-lid: #0B6874;   --mt-c-lid-1: #F3F7F8;   --mt-c-lid-2: #E7F0F1;   --mt-c-lid-3: #D8E7E9;   --mt-c-lid-line: #B6D2D5;
+  --mt-c-o360: #7A3B7E;  --mt-c-o360-1: #F8F5F9;  --mt-c-o360-2: #F2EBF2;  --mt-c-o360-3: #EAE0EA;  --mt-c-o360-line: #D7C4D8;
+  --mt-c-topa: #5C6614;  --mt-c-topa-1: #F7F7F3;  --mt-c-topa-2: #EFF0E8;  --mt-c-topa-3: #E5E7D9;  --mt-c-topa-line: #CED1B9;
+  --mt-c-miq: #A0355A;   --mt-c-miq-1: #FAF5F7;   --mt-c-miq-2: #F6EBEF;   --mt-c-miq-3: #F0DFE5;   --mt-c-miq-line: #E3C2CE;
+  --mt-c-md: #6E5440;    --mt-c-md-1: #F8F6F5;    --mt-c-md-2: #F1EEEC;    --mt-c-md-3: #E8E4E0;    --mt-c-md-line: #D3CCC6;
+  --mt-c-term: #3D4A5C;  --mt-c-term-1: #F5F6F7;  --mt-c-term-2: #ECEDEF;  --mt-c-term-3: #E0E2E5;  --mt-c-term-line: #C5C9CE;   /* slate, not a blue next to the link blue (critic 2, day 2) */
+  /* the tools' line icons as reusable masks (same drawings as .mt-ico-loanid ... in app.css) */
+  --mt-ci-loanid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 9 12 4.5 20.5 9M5.5 10v7.5M10 10v7.5M14 10v7.5M18.5 10v7.5M3.5 20.5h17'/%3E%3C/svg%3E");
+  --mt-ci-owner360: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='8.5' r='3.6'/%3E%3Cpath d='M4.8 20.2c.9-3.6 3.7-5.6 7.2-5.6s6.3 2 7.2 5.6'/%3E%3C/svg%3E");
+  --mt-ci-topa: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.5 3.5h7.5l4 4v13h-11.5z'/%3E%3Cpath d='M13.5 3.5V8h4.5M9.5 12.5h5M9.5 16h5'/%3E%3C/svg%3E");
+  --mt-ci-marketiq: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.8 12.4V4.8a1 1 0 0 1 1-1h7.6l7.9 7.9a1.3 1.3 0 0 1 0 1.8l-6.8 6.8a1.3 1.3 0 0 1-1.8 0z'/%3E%3Ccircle cx='8.3' cy='8.3' r='1.5'/%3E%3C/svg%3E");
+  --mt-ci-mamfdeals: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='15.8' r='4.2'/%3E%3Cpath d='M11 12.8 19.5 4.3M16.3 7.5l2.6 2.6M13.6 10.2l2 2'/%3E%3C/svg%3E");
+  --mt-ci-phone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.6 3.8H6.2A2 2 0 0 0 4.2 6c.4 7.4 6.4 13.4 13.8 13.8a2 2 0 0 0 2.2-2v-2.4a1 1 0 0 0-.8-1l-3.3-.8a1 1 0 0 0-1 .3l-1.2 1.4a11.5 11.5 0 0 1-5.3-5.3l1.4-1.2a1 1 0 0 0 .3-1l-.8-3.3a1 1 0 0 0-1-.7z'/%3E%3C/svg%3E");
+  --mt-ci-link: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.2 13.8a4 4 0 0 0 5.6 0l3-3a4 4 0 0 0-5.6-5.6l-.9.9'/%3E%3Cpath d='M13.8 10.2a4 4 0 0 0-5.6 0l-3 3a4 4 0 0 0 5.6 5.6l.9-.9'/%3E%3C/svg%3E");
+}
+
+/* ---------------------------------------------------------------- tool identity: who belongs to which tool
+   Every rule below reads --tc (ink), --tc-1/-2/-3 (grounds), --tc-line and --tc-i (icon). Hooks: data-tool (site/app.js
+   puts it on every record section by the tool its rows come from, the Sales section included, on each key fact by the
+   tool that owns the value, on Today's groups, on source names and on every "Open in" button), section ids, data-kind,
+   data-ref prefixes and the nav hrefs. A key fact is coloured by its data-tool only: Units can be Owner 360's count and
+   an owner page's "Known debt" LoanID's, so no fact is coloured by its name or by the page it is on. */
+[data-tool="loanid"], #sec-loan, .mt-feed-group[data-kind^="lid_"], .mt-sp-row[data-ref^="lid:"], .mt-ref[data-ref^="lid:"],
+.mt-rec-nav a[href="#sec-loan"] {
+  --tc: var(--mt-c-lid); --tc-1: var(--mt-c-lid-1); --tc-2: var(--mt-c-lid-2); --tc-3: var(--mt-c-lid-3); --tc-line: var(--mt-c-lid-line); --tc-i: var(--mt-ci-loanid);
+}
+[data-tool="owner360"], #sec-owner, #o-bldg, #o-next, #o-llc, .mt-feed-group[data-kind^="o360_"], .mt-sp-row[data-ref^="o360"], .mt-ref[data-ref^="o360"],
+.mt-rec-nav a[href="#sec-owner"], .mt-rec-nav a[href="#o-bldg"], .mt-rec-nav a[href="#o-next"], .mt-rec-nav a[href="#o-llc"] {
+  --tc: var(--mt-c-o360); --tc-1: var(--mt-c-o360-1); --tc-2: var(--mt-c-o360-2); --tc-3: var(--mt-c-o360-3); --tc-line: var(--mt-c-o360-line); --tc-i: var(--mt-ci-owner360);
+}
+[data-tool="topa"], #sec-filings, .mt-feed-group[data-kind^="topa_"], .mt-sp-row[data-ref^="topa:"], .mt-ref[data-ref^="topa:"], .mt-rec-nav a[href="#sec-filings"] {
+  --tc: var(--mt-c-topa); --tc-1: var(--mt-c-topa-1); --tc-2: var(--mt-c-topa-2); --tc-3: var(--mt-c-topa-3); --tc-line: var(--mt-c-topa-line); --tc-i: var(--mt-ci-topa);
+}
+[data-tool="marketiq"], #sec-listings, #sec-sales[data-tool="marketiq"], .mt-feed-group[data-kind^="miq_"], .mt-sp-row[data-ref^="miq:"], .mt-ref[data-ref^="miq:"],
+.mt-rec-nav a[href="#sec-listings"] {
+  --tc: var(--mt-c-miq); --tc-1: var(--mt-c-miq-1); --tc-2: var(--mt-c-miq-2); --tc-3: var(--mt-c-miq-3); --tc-line: var(--mt-c-miq-line); --tc-i: var(--mt-ci-marketiq);
+}
+[data-tool="mamfdeals"], #sec-sales, .mt-feed-group[data-kind="sales"], .mt-feed-group[data-kind^="md_"], .mt-sp-row[data-ref^="md:"], .mt-ref[data-ref^="md:"],
+.mt-rec-nav a[href="#sec-sales"] {
+  --tc: var(--mt-c-md); --tc-1: var(--mt-c-md-1); --tc-2: var(--mt-c-md-2); --tc-3: var(--mt-c-md-3); --tc-line: var(--mt-c-md-line); --tc-i: var(--mt-ci-mamfdeals);
+}
+#sec-sales[data-tool="loanid"] { --tc: var(--mt-c-lid); --tc-1: var(--mt-c-lid-1); --tc-2: var(--mt-c-lid-2); --tc-3: var(--mt-c-lid-3); --tc-line: var(--mt-c-lid-line); --tc-i: var(--mt-ci-loanid); }
+#sec-sales[data-tool="topa"] { --tc: var(--mt-c-topa); --tc-1: var(--mt-c-topa-1); --tc-2: var(--mt-c-topa-2); --tc-3: var(--mt-c-topa-3); --tc-line: var(--mt-c-topa-line); --tc-i: var(--mt-ci-topa); }
+#sec-call, #sec-links, .mt-rec-nav a[href="#sec-call"], .mt-rec-nav a[href="#sec-links"] {
+  --tc: var(--mt-c-term); --tc-1: var(--mt-c-term-1); --tc-2: var(--mt-c-term-2); --tc-3: var(--mt-c-term-3); --tc-line: var(--mt-c-term-line);
+}
+#sec-call { --tc-i: var(--mt-ci-phone); }
+#sec-links { --tc-i: var(--mt-ci-link); }
+/* the DC recorder group on Today is LoanID's data (DC recorder filings shown in LoanID) */
+
+/* ================================================================ Treatment B: medium ("bands")
+   Everything in A, plus: each section opens with a full-width band in its tool's light ground that STICKS under the
+   compact record header while its rows scroll, so the section name and colour stay on screen. Section titles in the
+   tool's ink. Key-fact labels carry the colour of the tool that owns the fact. Stale data is a tinted flag. */
+
+/* rail (as A) */
+#mt-rail .mt-rail-item[data-tool] > .mt-ico { color: var(--tc); }
+#mt-rail .mt-rail-item[data-tool].is-active, #mt-rail .mt-rail-item[data-tool][aria-current="page"] { background: var(--tc-2); }
+#mt-rail .mt-rail-item[data-tool]:hover { background: var(--tc-1); }
+
+/* sections: no hairline; the band does the separating */
+:root { --mt-sec-band-h: 48px; }
+.mt-section { border-top: 0; padding-top: 0; margin-top: var(--mt-s6); }
+.mt-section--first { margin-top: var(--mt-s4); }
+.mt-section > .mt-section-head {
+  position: sticky; top: var(--mt-rec-head-h); z-index: 4;
+  height: var(--mt-sec-band-h); flex-wrap: nowrap; align-items: center;
+  margin: 0 -8px var(--mt-s3); padding: 0 12px 0 12px;
+  background: var(--tc-2, var(--mt-bg-subtle));
+  border-top: 2px solid var(--tc, var(--mt-line-strong));
+  border-radius: 0 0 var(--mt-r-xs) var(--mt-r-xs);
+}
+.mt-section-title { display: inline-flex; align-items: center; gap: 8px; font-size: 18px; line-height: 24px; color: var(--tc, var(--mt-text)); white-space: nowrap; }
+.mt-section[id] > .mt-section-head .mt-section-title::before {
+  content: ""; flex: none; width: 20px; height: 20px; background: currentColor;
+  -webkit-mask: var(--tc-i) center / contain no-repeat; mask: var(--tc-i) center / contain no-repeat;
+}
+.mt-section-title .mt-section-n { margin-left: 0; color: var(--mt-text-2); font-weight: 500; }
+.mt-section-end { min-width: 0; align-items: center; }
+.mt-section-head .mt-prov { color: var(--mt-text-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mt-section-end .mt-btn--link, .mt-btn.mt-btn--tool[data-tool] {
+  height: 28px; padding: 0 10px; margin-right: 0; gap: 6px; font-size: var(--mt-fs-cell);
+  color: var(--tc, var(--mt-accent)); background: var(--mt-bg); border: 1px solid var(--tc-line, var(--mt-line-strong));
+}
+.mt-section-end .mt-btn--link::before, .mt-btn.mt-btn--tool[data-tool]::before {
+  content: ""; flex: none; width: 14px; height: 14px; background: currentColor;
+  -webkit-mask: var(--tc-i) center / contain no-repeat; mask: var(--tc-i) center / contain no-repeat;
+}
+.mt-section-end .mt-btn--link:hover, .mt-btn.mt-btn--tool[data-tool]:hover { background: var(--tc-1, var(--mt-accent-tint)); border-color: var(--tc, var(--mt-accent)); }
+/* table headers stick under the band, not under the record header */
+.mt-record .mt-section .mt-table th { top: calc(var(--mt-rec-head-h) + var(--mt-sec-band-h)); }
+.mt-record .mt-section .mt-table tr.mt-call-group th { position: static; }
+.mt-section-sub { margin-top: 0; }
+/* the band carries the stale flag as a tinted label (rectangle, not a pill) */
+.mt-section-head .mt-prov.is-stale, .mt-feed-prov.is-stale {
+  color: var(--mt-warn); background: var(--mt-warn-tint); border-radius: var(--mt-r-xs); padding: 2px 6px; font-weight: 500;
+}
+
+/* compact header: current section link in its tool's ink, underlined in it */
+.mt-rec-nav a.is-current, .mt-rec-nav a[aria-current="true"] { color: var(--tc, var(--mt-text)); }
+.mt-rec-nav a.is-current::after, .mt-rec-nav a[aria-current="true"]::after { background: var(--tc, var(--mt-text)); height: 3px; }
+.mt-rec-head.is-compact { border-bottom-color: var(--mt-line-strong); }
+
+/* key facts: the icon says which tool owns the value; the words stay grey, so the record head is not a row of coloured
+   tiles (critic P8: the README's own fallback) */
+.mt-fact[data-k] > .mt-fact-label { color: var(--mt-text-2); font-weight: 500; }
+.mt-fact[data-k] > .mt-fact-label::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -1px; background: var(--tc, var(--mt-text-3));
+  -webkit-mask: var(--tc-i) center / contain no-repeat; mask: var(--tc-i) center / contain no-repeat;
+}
+.mt-fact-value { font-size: 18px; font-weight: 600; }
+
+/* sources named in words: icon + the tool's name in its ink */
+.mt-tool-name[data-tool] { color: var(--tc); font-weight: 500; white-space: nowrap; }
+.mt-tool-name[data-tool]::before, .mt-ref-tool::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; background: currentColor;
+  -webkit-mask: var(--tc-i) center / contain no-repeat; mask: var(--tc-i) center / contain no-repeat;
+}
+.mt-ref-tool { color: var(--tc); font-weight: 500; font-size: var(--mt-fs-cell); white-space: nowrap; }
+.mt-ref { grid-template-columns: 112px minmax(0, 1fr); }
+.mt-tier { color: var(--mt-text); font-weight: 600; }
+
+/* status that means something: Hot in its red, due soon in bold (app.js adds .mt-due-soon; its "in N days" words carry
+   it). Red means Hot and errors only, amber a matured loan or a data problem (critic P3). */
+.mt-status--hot { color: var(--mt-tier-hot); font-weight: 600; }
+.mt-status::before { width: 8px; height: 8px; }
+.mt-due-soon { color: var(--mt-text); font-weight: 600; }
+.mt-matured { font-weight: 600; }
+.mt-distress { color: var(--mt-text); font-weight: 600; }
+
+/* search: coloured type icon; the group title a little stronger */
+.mt-sp-row[data-ref] > .mt-ico { color: var(--tc, var(--mt-text-3)); }
+.mt-sp-head { color: var(--mt-text); font-size: var(--mt-fs-cell); padding-top: 12px; }
+.mt-sp-src { color: var(--mt-text-3); }
+
+/* Today: each group opens with the same band as a record section */
+.mt-feed-group[data-kind] > .mt-feed-head {
+  position: sticky; top: 0; z-index: 3;   /* a long expanded group keeps its band on screen (critic P5) */
+  height: 44px; padding: 0 12px 0 8px; border-bottom: 0; border-top: 2px solid var(--tc, var(--mt-line-strong));
+  background: var(--tc-2, var(--mt-bg-subtle)); border-radius: 0 0 var(--mt-r-xs) var(--mt-r-xs);
+}
+.mt-feed-group[data-kind] .mt-feed-toggle { color: var(--tc, var(--mt-text)); font-size: 17px; }
+.mt-feed-group[data-kind] .mt-feed-toggle:hover { background: var(--tc-1, var(--mt-bg-hover)); }
+.mt-feed-group[data-kind] .mt-feed-toggle > .mt-ico { order: -2; color: var(--tc, var(--mt-text-3)); }
+.mt-feed-group[data-kind] .mt-feed-toggle::after {
+  content: ""; order: -1; flex: none; width: 18px; height: 18px; background: currentColor;
+  -webkit-mask: var(--tc-i) center / contain no-repeat; mask: var(--tc-i) center / contain no-repeat;
+}
+.mt-feed-n { color: var(--mt-text-2); font-weight: 500; }
+.mt-feed-group[data-kind] .mt-feed-prov { color: var(--mt-text-2); }

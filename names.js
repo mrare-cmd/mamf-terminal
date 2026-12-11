@@ -21,7 +21,9 @@ var STREET = {street: "St", st: "St", avenue: "Ave", ave: "Ave", av: "Ave", plac
   square: "Sq", sq: "Sq", highway: "Hwy", hwy: "Hwy", way: "Way", trail: "Trl", trl: "Trl", alley: "Aly", row: "Row", walk: "Walk", crescent: "Cres", plaza: "Plz"};
 var QUAD = {nw: "NW", ne: "NE", sw: "SW", se: "SE", northwest: "NW", northeast: "NE", southwest: "SW", southeast: "SE"};
 
-function str(s) { return s == null ? "" : String(s).replace(/\s+/g, " ").trim(); }
+/* bidirectional-text controls reverse a name on screen (second browser review nit): never kept */
+var BIDI = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+function str(s) { return s == null ? "" : String(s).replace(BIDI, "").replace(/\s+/g, " ").trim(); }
 /* capitalise the first letter of each word; never a letter that follows a digit ("17th", not "17Th") */
 function titleCase(s) {
   return String(s).replace(/[A-Za-z0-9'’]+/g, function (w) {
@@ -111,8 +113,20 @@ function name(s) {
   s = fixRange(s);
   s = s.replace(/\b([A-Za-z]{1,2}) ?& ?([A-Za-z])\b/g, function (m, a, b) { return a.toUpperCase() + "&" + b.toUpperCase(); });   /* BB&T, M&T */
   s = s.replace(/(?<=\S) (For|Of|The|And|At|In|On)(?= )/g, function (m, w) { return " " + w.toLowerCase(); });   /* "Institution for Savings" */
+  s = initials(s);
   s = balance(s);
   return s;
+}
+/* a short token without a vowel is initials ("Jb & Mkm LLC" -> "JB & MKM LLC"), unless it is a common abbreviation */
+var NOT_INITIALS = /^(st|rd|dr|ct|pl|ln|sq|mt|ft|jr|sr|th|nd|mr|mrs|ms|ltd|mgt|mgmt|bldg|bldgs|hwy|pkwy|blvd|cmty|ctr|twr|trl|pkg|svc|svcs|grp|bk|tr|hdqtrs|dept|cnty|hsng)$/i;
+function initials(s) { return s.replace(/\b[A-Za-z]{2,4}\b/g, function (w) { return /[aeiouy]/i.test(w) || !/^[A-Z][a-z]+$/.test(w) || NOT_INITIALS.test(w) ? w : w.toUpperCase(); }); }
+/* a job title as a sentence: "Vice President At IWC Residential" -> "Vice President at IWC Residential" */
+function title(s) {
+  s = str(s);
+  if (!s) return null;
+  if (!/[a-z]/.test(s) && s.length > 4) s = titleCase(s);
+  s = s.replace(/(?<=\S) (For|Of|The|And|At|In|On|To|With)(?= )/g, function (m, w) { return " " + w.toLowerCase(); });
+  return initials(fixWords(s));
 }
 
 /* lenders: the recorder's abbreviations, then a few house names */
@@ -144,6 +158,15 @@ function lender(s) {
   });
   s = s.replace(/\bNa$/, "N.A.").replace(/\bCo\b(?=\s|$)/g, "Co");
   return name(s);
+}
+
+/* a calendar date "YYYY-MM-DD..." that exists, as M/D/YYYY; anything else (a 13th month, the 45th) -> null (review nit) */
+function mdyOk(v) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(typeof v === "string" ? v : "");
+  if (!m) return null;
+  var y = +m[1], mo = +m[2], d = +m[3], dt = new Date(Date.UTC(y, mo - 1, d));
+  if (mo < 1 || mo > 12 || d < 1 || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  return mo + "/" + d + "/" + y;
 }
 
 /* ------------------------------------------------------------------------------------------ small vocabularies */
@@ -286,15 +309,30 @@ function email(raw) {
 function website(raw) {
   var s = str(raw); if (!s) return null;
   var m = /^(?:(https?):\/\/)?((?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,62}[A-Za-z0-9])?\.)+[A-Za-z]{2,24})(\/[A-Za-z0-9._~\-\/%?=&#+]*)?$/.exec(s);
-  return {text: s, href: m ? (m[1] === "http" ? "http" : "https") + "://" + m[2] + (m[3] || "") : null};
+  return {text: s, href: m ? safeHref((m[1] === "http" ? "http" : "https") + "://" + m[2] + (m[3] || "")) : null};
 }
-function safeHref(h) { return typeof h === "string" && (TEL_RX.test(h) || MAILTO_RX.test(h) || /^https?:\/\/(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,24}(?:\/[A-Za-z0-9._~\-\/%?=&#+]*)?$/.test(h)) ? h : null; }
+/* A third-party website field is never a way into the firm's own sites (security check S3): no link to the five tools'
+   host or the sign-in Worker (a tool opened from it in a new tab would take a #auth= from the link), and nothing that
+   carries an auth= anywhere. Such a value is shown as plain text. */
+var OWN_HOSTS = /^(mrare-cmd\.github\.io|hap-update\.mrareshide\.workers\.dev)$/i;
+function ownLink(h) {
+  var m = /^https?:\/\/([^\/?#]+)(.*)$/i.exec(String(h || ""));
+  if (!m) return false;
+  var host = m[1].replace(/:\d+$/, "");
+  var here = ""; try { here = typeof location === "object" && location && location.hostname ? String(location.hostname) : ""; } catch (e) {}
+  return OWN_HOSTS.test(host) || (!!here && host.toLowerCase() === here.toLowerCase()) || /auth(=|%3d)/i.test(m[2]);
+}
+function safeHref(h) {
+  if (typeof h !== "string") return null;
+  if (TEL_RX.test(h) || MAILTO_RX.test(h)) return h;
+  return /^https?:\/\/(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,24}(?:\/[A-Za-z0-9._~\-\/%?=&#+]*)?$/.test(h) && !ownLink(h) ? h : null;
+}
 /* the digits a phone search compares: a leading 1 on 11 digits dropped, an extension ignored */
 function phoneDigits(raw) { return phones(raw).filter(function (p) { return p.ok || p.digits.length === 10; }).map(function (p) { return p.digits; }); }
 
-var api = {addr: addr, shortAddr: shortAddr, name: name, lender: lender, recorder: recorder, topaTab: topaTab, topaType: topaType, topaStatus: topaStatus,
+var api = {addr: addr, shortAddr: shortAddr, name: name, title: title, mdyOk: mdyOk, lender: lender, recorder: recorder, topaTab: topaTab, topaType: topaType, topaStatus: topaStatus,
   miqStatus: miqStatus, deeds: deeds, key: key, lev: lev, titleCase: titleCase, TOPA_RANK: TOPA_RANK, TOPA_TAB: TOPA_TAB,
-  phones: phones, email: email, website: website, safeHref: safeHref, phoneDigits: phoneDigits, TEL_RX: TEL_RX, MAILTO_RX: MAILTO_RX};
+  phones: phones, email: email, website: website, safeHref: safeHref, ownLink: ownLink, phoneDigits: phoneDigits, TEL_RX: TEL_RX, MAILTO_RX: MAILTO_RX};
 if (typeof module === "object" && module && module.exports) module.exports = api;
 root.MTNames = api;
 })(typeof self !== "undefined" ? self : typeof window !== "undefined" ? window : globalThis);
