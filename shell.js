@@ -665,14 +665,14 @@ function showGate(mode, msg, info, custom) {
   var n = $("mt-gate-msg"); n.textContent = msg || gateNote(mode); n.classList.toggle("is-error", !!msg && !info);
   g.dataset.mode = mode;
   g.hidden = false;
-  ["mt-top", "mt-rail", "mt-view", "mt-stage"].forEach(function (id) { var el = $(id); if (el) el.inert = true; });   /* Tab stays in the box */
+  ["mt-top", "mt-rail", "mt-view", "mt-stage", "mt-ask"].forEach(function (id) { var el = $(id); if (el) el.inert = true; });   /* Tab stays in the box (mt-ask: site/ask.js) */
   document.body.classList.add("mt-gated");
   if (!b.hidden) try { b.focus({preventScroll: true}); } catch (e) {}
 }
 function hideGate() {
   clearTimeout(gateShowT); gateMode = null;
   var g = $("mt-gate"); if (g) g.hidden = true;
-  ["mt-top", "mt-rail", "mt-view", "mt-stage"].forEach(function (id) { var el = $(id); if (el) el.inert = false; });
+  ["mt-top", "mt-rail", "mt-view", "mt-stage", "mt-ask"].forEach(function (id) { var el = $(id); if (el) el.inert = false; });
   document.body.classList.remove("mt-gated");
 }
 function gateClick() {
@@ -1587,8 +1587,11 @@ var Views = (function () {
     if (!/^[a-z]{1,20}$/.test(String(name))) throw new Error("bad view name");
     V[name] = {impl: impl, el: null, mounted: false};
     if (typeof Rail !== "undefined" && Rail) Rail.refresh();
-    /* the route asked for this view before app.js registered it */
-    if (booted && Frames.active() === null && Router.current().v === name) show(name, Router.current());
+    /* the route asked for this view before app.js registered it; or the route asked for nothing and the built-in
+       home was drawn because Today was not registered yet (then Today takes over: 2026-12-11, the first refresh
+       after signing in could stay on the bare home table) */
+    var rv = booted ? Router.current().v : null;
+    if (booted && Frames.active() === null && (rv === name || (name === "today" && !rv && cur === "home"))) show(name, Router.current());
     return impl;
   }
   function show(name, params) {
@@ -1894,6 +1897,15 @@ function wireChrome() {
   Presence.wire();
   window.addEventListener("keydown", Keys.shell, true);
   window.addEventListener("storage", onStorage);
+  /* a tab the browser restores from its back-forward cache missed every storage and broadcast event while it was
+     frozen: re-check who is signed in before showing the last person's page (Ask review, 2026-12-11) */
+  window.addEventListener("pageshow", function (e) {
+    if (!e.persisted) return;
+    var t = tokenGet();
+    /* what storage says now, handled exactly as if the change had just happened in another tab */
+    if (t !== A.token) onStorage({storageArea: localStorage, key: TKEY, newValue: t, oldValue: A.token});
+    else if (A.token) check({retry: false});
+  });
   try {
     var bc = new BroadcastChannel(BC_NAME);
     bc.onmessage = function (e) { var d = e.data || {}; if (d.type === "token") takeHandoff(); else if (d.type === "signout") otherTabSignedOut(); };
@@ -1970,6 +1982,11 @@ MT.boot = function () {
   return MT.ready;
 };
 
-if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", MT.boot);
-else setTimeout(MT.boot, 0);
+/* Boot once every deferred script has run (names.js, app.js, ask.js come after this file). Deferred scripts run with
+   readyState "interactive", so testing for "loading" here always took the timer branch, and the timer could fire
+   BEFORE app.js had been fetched and had registered its pages: with a session already stored, the first route was then
+   drawn without them (found 2026-12-11 by the warm-reload test: 3 failures in 4 full runs). DOMContentLoaded fires
+   after the last deferred script; "load" is the fallback if this file is ever added after that event; boot runs once. */
+if (document.readyState === "complete") setTimeout(MT.boot, 0);
+else { document.addEventListener("DOMContentLoaded", function () { MT.boot(); }); window.addEventListener("load", function () { MT.boot(); }); }
 })();

@@ -1,0 +1,73 @@
+/* MAMF Terminal: Ask (site/ask.js). Loads after app.css and color.css and uses their tokens only.
+   Layer: above menus (50), below a question's backdrop (60), the renewal prompt (80), toasts (90) and the gate (100). */
+.mt-ask { position: fixed; right: 24px; bottom: 24px; z-index: 56; display: flex; flex-direction: column; align-items: flex-end; gap: var(--mt-s2); pointer-events: none; }
+.mt-ask[hidden], .mt-ask-panel[hidden] { display: none; }
+.mt-ask > * { pointer-events: auto; }
+/* the renewal prompt owns this corner while it shows; under the gate Ask is not there at all */
+body.mt-expiring .mt-ask { right: 396px; }
+body.mt-gated .mt-ask { display: none; }
+
+.mt-ask-btn {
+  display: inline-flex; align-items: center; gap: var(--mt-s2); height: 36px; padding: 0 14px 0 12px;
+  font: inherit; font-size: var(--mt-fs-body); font-weight: 500; color: var(--mt-text); cursor: pointer;
+  background: var(--mt-bg); border: 1px solid var(--mt-line-strong); border-radius: var(--mt-r-sm); box-shadow: var(--mt-float);
+  transition: background var(--mt-dur) var(--mt-ease), border-color var(--mt-dur) var(--mt-ease);
+}
+.mt-ask-btn:hover { background: var(--mt-bg-hover); }
+.mt-ask-btn:focus-visible { outline: 2px solid var(--mt-accent); outline-offset: 2px; }
+.mt-ask-btn > .mt-ico { color: var(--mt-accent); }
+.mt-ask.is-open .mt-ask-btn { background: var(--mt-bg-selected); border-color: var(--mt-text-3); }
+.mt-ico-ask{--mt-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z'/%3E%3C/svg%3E")}
+
+.mt-ask-panel {
+  display: flex; flex-direction: column; width: min(420px, calc(100vw - 48px)); height: min(580px, calc(100vh - 140px));
+  background: var(--mt-bg); border: 1px solid var(--mt-line-strong); border-radius: var(--mt-r-lg); box-shadow: var(--mt-float); overflow: hidden;
+}
+.mt-ask-panel:focus { outline: none; }
+.mt-ask-head { display: flex; align-items: center; gap: var(--mt-s2); padding: 10px var(--mt-s3) 10px var(--mt-s4); border-bottom: 1px solid var(--mt-line); }
+.mt-ask-title { margin: 0; font-size: var(--mt-fs-h2); line-height: var(--mt-lh-h2); font-weight: 600; }
+.mt-ask-left { margin-right: auto; font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-text-2); font-variant-numeric: tabular-nums; }
+
+.mt-ask-log { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--mt-s3) var(--mt-s4) var(--mt-s4); overscroll-behavior: contain; }
+.mt-ask-empty p { margin: 0 0 var(--mt-s3); color: var(--mt-text-2); }
+.mt-ask-empty .mt-ask-eg { margin: var(--mt-s4) 0 var(--mt-s1); font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-text-3); }
+.mt-ask-example {
+  display: block; width: 100%; padding: var(--mt-s2) 0; text-align: left; font: inherit; color: var(--mt-accent); cursor: pointer;
+  background: none; border: 0; border-top: 1px solid var(--mt-line-row);
+}
+.mt-ask-example:hover, .mt-ask-example:focus-visible { color: var(--mt-accent-hover, var(--mt-accent)); text-decoration: underline; text-underline-offset: 2px; outline: none; }
+
+.mt-ask-item + .mt-ask-item { margin-top: var(--mt-s4); padding-top: var(--mt-s4); border-top: 1px solid var(--mt-line); }
+.mt-ask-question { margin: 0 0 var(--mt-s2); font-weight: 600; overflow-wrap: anywhere; }
+.mt-ask-answer { overflow-wrap: anywhere; }
+.mt-ask-answer p { margin: 0 0 var(--mt-s2); }
+.mt-ask-list { margin: 0 0 var(--mt-s2); padding: 0; list-style: none; }
+.mt-ask-list > li { padding: 6px 0; border-top: 1px solid var(--mt-line-row); }
+.mt-ask-item.is-error .mt-ask-answer { color: var(--mt-text-2); }
+.mt-ask-steps { margin: var(--mt-s2) 0 0; font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-text-3); overflow-wrap: anywhere; }
+.mt-ask-wait { display: flex; align-items: center; gap: var(--mt-s2); margin: 0; color: var(--mt-text-2); }
+/* a record the answer names: the tool's own colour, the same light rule as every other "opens something" link */
+.mt-ask-ref {
+  font-size: var(--mt-fs-meta); font-weight: 500; white-space: nowrap; color: var(--tc, var(--mt-accent));
+  text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; text-decoration-color: var(--tc-line, var(--mt-line-strong));
+}
+.mt-ask-ref::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 3px; vertical-align: -1px; background-color: currentColor;
+  -webkit-mask: var(--tc-i) center / contain no-repeat; mask: var(--tc-i) center / contain no-repeat;
+}
+.mt-ask-ref:hover, .mt-ask-ref:focus-visible { text-decoration-color: currentColor; }
+
+.mt-ask-form { display: flex; align-items: flex-end; gap: var(--mt-s2); padding: var(--mt-s3) var(--mt-s4) var(--mt-s2); border-top: 1px solid var(--mt-line); }
+.mt-ask-q {
+  flex: 1 1 auto; min-width: 0; min-height: 52px; max-height: 120px; padding: 8px 10px; resize: none;
+  font: inherit; color: var(--mt-text); background: var(--mt-bg); border: 1px solid var(--mt-line-strong); border-radius: var(--mt-r-sm);
+}
+.mt-ask-q:focus { outline: 2px solid var(--mt-accent); outline-offset: -1px; border-color: var(--mt-accent); }
+.mt-ask-q:disabled { background: var(--mt-bg-subtle); color: var(--mt-text-3); }
+.mt-ask-note { margin: 0; padding: 0 var(--mt-s4) var(--mt-s3); font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-text-3); }
+
+/* too narrow for Ask and the renewal prompt side by side: the prompt wins until it is answered */
+@media (max-width: 900px) { body.mt-expiring .mt-ask { display: none; } }
+@media print { .mt-ask { display: none !important; } }
+@media (max-width: 560px) { .mt-ask { right: 12px; bottom: 12px; } .mt-ask-panel { width: calc(100vw - 24px); } }
+@media (prefers-reduced-motion: reduce) { .mt-ask-btn { transition: none; } }

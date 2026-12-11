@@ -2581,6 +2581,7 @@ var gAt = 0;
 window.addEventListener("keydown", function (e) {
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || typing()) return;
   if (document.getElementById("mt-gate") && !$("mt-gate").hidden) return;
+  if (e.target && e.target.closest && e.target.closest("#mt-ask")) return;   /* the Ask window (site/ask.js) is not the page behind it */
   if (e.key === "g" || e.key === "G") { gAt = now(); return; }
   if (now() - gAt < 1200) {
     if (e.key === "t" || e.key === "T") { e.preventDefault(); gAt = 0; go({v: "today"}); return; }
