@@ -387,7 +387,10 @@ function takeHandoff() {
 /* a token written by someone else: another Terminal tab or a standalone tool that signed in. Tokens from this tab's own
    frames never get here (the frame Storage patch refuses them). */
 function consider(t) {
-  if (!t || t === A.token || t === A.considering) return;
+  /* A.ended: the token of the session this tab last saw signed out. A lagging tab can write it back for a moment (it
+     restores "its" token when another page's junk token is removed, before it hears the sign-out); the Worker still
+     accepts it, so without this the signed-out tabs followed it back in (re-test 2026-12-11, item A) */
+  if (!t || t === A.token || t === A.considering || t === A.ended) return;
   A.considering = t;
   var ep = A.epoch;
   meRetry(t, 2).then(function (r) {
@@ -415,7 +418,7 @@ function askSwitch(next, prev, src) {
     : cur ? emailOf(nextU) + " signed in to the Greysteel tools in another tab or window. You are still signed in here as " + emailOf(cur) + ", and the tools here are paused until you choose."
     : emailOf(nextU) + " signed in to the Greysteel tools in another tab or window.";
   showGate("switch", "", false, {
-    title: prev ? "You signed in as someone else" : "Someone else signed in",
+    title: prev ? "You signed in as someone else" : cur ? "Someone else signed in" : "Signed in in another tab",
     text: text,
     btn: cur ? "Stay signed in as " + who(cur) : "Continue as " + who(nextU),
     alt: cur ? "Continue as " + who(nextU) : "Sign in with another account"
@@ -479,7 +482,7 @@ function onStorage(e) {
   if (e.key === SIGNOUT_KEY) { if (e.newValue) otherTabSignedOut(); return; }
   if (e.key !== TKEY && e.key !== null) return;
   var nv = e.key === null ? null : e.newValue, ov = e.key === null ? null : e.oldValue;
-  if (nv && nv !== A.token) A.stranger = {t: nv, at: now()};
+  if (nv && nv !== A.token) A.stranger = {t: nv, at: now(), from: pathOf(e.url)};
   /* our own token is back in storage while we were asking about someone else's: that question has answered itself */
   if (nv && A.pendingSwitch && A.pendingSwitch.src === "storage" && A.user && nv === A.token) { switchStay(true); return; }
   if (nv) { consider(nv); return; }
@@ -490,8 +493,8 @@ function onStorage(e) {
   /* someone else's token (or a dead one) was removed, not ours: ours goes back; a question about it is answered Stay */
   if (ov && ov !== t) { putOursBack(ov); return; }
   if (!Frames.ownRemoval(e.url)) {
-    if (A.stranger && now() - A.stranger.at < STRANGER_MS) { putOursBack(null); return; }
-    removedElsewhere(t); return;
+    if (strangerCleanup(e.url)) { putOursBack(null); return; }
+    removedElsewhere(t, e.url); return;
   }
   meRetry(t, 3).then(function (r) {
     if (ep !== A.epoch) return;   /* the session ended while /me was in flight: never write the token back (N1) */
@@ -510,14 +513,19 @@ function putOursBack(ov) {
   var ps = A.pendingSwitch;
   if (ov && ps && ps.src === "storage" && A.user && ps.next.t === ov) switchStay(true);
 }
-function removedElsewhere(t) {
+/* our token was removed within 15 s of a stranger token appearing AND by the same page that wrote it: that page is
+   clearing up after a bad sign-in link, not signing anyone out. A removal by any other page in that time is a real
+   sign-out (re-test 2026-12-11: a standalone tool's sign-out inside the window did not hold). */
+function pathOf(u) { try { var x = new URL(u); return x.origin + x.pathname; } catch (e) { return ""; } }
+function strangerCleanup(u) { return !!(A.stranger && now() - A.stranger.at < STRANGER_MS && A.stranger.from && A.stranger.from === pathOf(u)); }
+function removedElsewhere(t, url) {
   var t0 = now();
   (function look() {
     if (A.token !== t || A.state !== "signed-in") return;
     var cur = tokenGet();
     if (cur === t) return;                         /* put back by the tab whose frame removed it */
     if (cur) { consider(cur); return; }            /* replaced: that is a sign-in, handled there */
-    if (A.stranger && now() - A.stranger.at < STRANGER_MS) { putOursBack(null); return; }
+    if (strangerCleanup(url)) { putOursBack(null); return; }
     if (now() - t0 < 2500) { setTimeout(look, 250); return; }
     otherTabSignedOut(true);
   })();
@@ -534,12 +542,16 @@ function otherTabSignedOut(bare) {
     if (wasAsking || booting) showGate("signin", msg, true);
     return;
   }
+  if (!bare) A.ended = A.token;
   endSession("other", msg, {clearKeys: true, keepPending: !!bare, info: true});
+  /* this tab may have put the token back a moment ago (see consider): a signed-out token never stays in storage */
+  if (!bare && A.ended && tokenGet() === A.ended) tokenPut(null);
 }
 
 /* a deliberate sign-out: every Terminal tab ends its session (the signal goes out BEFORE the token is removed, so no
    tab mistakes the removal for a frame's), this person's data leaves this browser, and the token is removed */
 function signOut() {
+  A.ended = A.token || A.ended;
   try { if (MT._bc) MT._bc.postMessage({type: "signout"}); } catch (e) {}
   lsPut(SIGNOUT_KEY, {at: now(), n: nonce()});
   lsPut(RENEW_KEY, null); lsPut(HANDOFF_KEY, null);   /* a renewal started before signing out never signs anyone in after */
@@ -937,7 +949,7 @@ var Frames = (function () {
     if (!t || !t.closest) return;
     var d = rec.d;
     if (d.signIn && t.closest(d.signIn)) { e.preventDefault(); e.stopImmediatePropagation(); renew(); return; }
-    if (d.signOut && t.closest(d.signOut)) { e.preventDefault(); e.stopImmediatePropagation(); signOut(); return; }
+    if (d.signOut && t.closest(d.signOut)) { e.preventDefault(); e.stopImmediatePropagation(); signOutAsk(); return; }
     if (d.swallow && t.closest(d.swallow)) { e.preventDefault(); return; }
     var a = t.closest("a[href]");
     if (!a || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || a.hasAttribute("download")) return;
@@ -1902,9 +1914,10 @@ function wireChrome() {
   window.addEventListener("pageshow", function (e) {
     if (!e.persisted) return;
     var t = tokenGet();
-    /* what storage says now, handled exactly as if the change had just happened in another tab */
-    if (t !== A.token) onStorage({storageArea: localStorage, key: TKEY, newValue: t, oldValue: A.token});
-    else if (A.token) check({retry: false});
+    /* storage no longer holds this page's token (signed out, or someone else signed in): start over rather than
+       show the last person's page while that is worked out; a fresh boot reads storage safely */
+    if (t !== A.token) { location.reload(); return; }
+    if (A.token) check({retry: false});
   });
   try {
     var bc = new BroadcastChannel(BC_NAME);
