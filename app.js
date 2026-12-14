@@ -18,7 +18,7 @@ function dispAddr(s) { return NM.shortAddr(s) || s || ""; }
 
 /* ============================================================================================ helpers */
 var TOOL_NAME = {loanid: "LoanID", owner360: "Owner 360", topa: "TOPA Tracker", marketiq: "MarketIQ", mamfdeals: "MAMF Deals"};
-var MARKET = {dc: "Washington, DC", montgomery: "Montgomery County", princegeorges: "Prince George’s County", baltimore: "Baltimore City", hampton: "Hampton Roads"};
+var MARKET = {dc: "Washington, DC", montgomery: "Montgomery County", princegeorges: "Prince George’s County", baltimore: "Baltimore City", hampton: "Hampton Roads", nova: "Northern Virginia"};
 var TIER = {hot: "Hot", warm: "Warm", watch: "Watch tier", cold: "Cold"};
 var SCORE_TITLE = "LoanID’s 0-100 score for how soon to call: hot 70 and up, warm 50-69, watch 30-49, cold under 30";
 var O360_TITLE = "Owner 360’s 0-100 score for why to call this owner now (loans, contracts and hold period across the portfolio)";

@@ -82,7 +82,7 @@ function dayOf(v) { var s = String(v || ""); return /^\d{4}-\d{2}-\d{2}$/.test(s
 T.loanid = {
   id: "loanid", name: "LoanID", path: "/greysteel-hampton-roads/",
   blurb: "Loans, maturities and priority scores by market",
-  markets: ["hampton", "dc", "montgomery", "princegeorges", "baltimore"],   /* L:3864-3874 REGIONS, L:4142 MK */
+  markets: ["hampton", "dc", "montgomery", "princegeorges", "baltimore", "nova"],   /* L:3864-3874 REGIONS, L:4142 MK */
   bootMs: 90000,   /* DC cold load is ~14 s on a fast machine; the share poll itself gives up at 60 s (L:4262) */
   /* Deep link ?m=&p=&a= parsed once at boot (L:4252-4258), then lidEnter (L:4266) and arrive() (L:4270-4293).
      arrive() falls back to the FIRST record at the address when the id is missing (L:4275), which can be a different

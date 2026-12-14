@@ -20,7 +20,7 @@ var FILES = ["build.json", "today.json.gz", "links.json.gz", "rec_loanid.json.gz
 var ALLOW = /^(build\.json|today\.json\.gz|links\.json\.gz|contacts\.json\.gz|rec_[a-z0-9]+\.json\.gz)$/;
 var TOOL_OF_FILE = {"rec_loanid.json.gz": "loanid", "rec_owner360.json.gz": "owner360", "rec_topa.json.gz": "topa", "rec_marketiq.json.gz": "marketiq", "rec_mamfdeals.json.gz": "mamfdeals"};
 var TOOL_NAME = {loanid: "LoanID", owner360: "Owner 360", topa: "TOPA Tracker", marketiq: "MarketIQ", mamfdeals: "MAMF Deals"};
-var MARKET = {dc: "Washington, DC", montgomery: "Montgomery County", princegeorges: "Prince George’s County", baltimore: "Baltimore City", hampton: "Hampton Roads"};
+var MARKET = {dc: "Washington, DC", montgomery: "Montgomery County", princegeorges: "Prince George’s County", baltimore: "Baltimore City", hampton: "Hampton Roads", nova: "Northern Virginia"};
 var GRAIN = {parcel: "on this parcel", "loan property": "in the loan property", "sale comp": "in the sale comp", complex: "in the complex", property: "in the property",
   filing: "as filed", listing: "in the listing", land: "in the listing", sale: "at sale"};
 
@@ -1745,7 +1745,7 @@ function resolveWatch(D, it) {
   if (!it.addr) return {ref: null, how: "missing"};
   var st = "";
   var m = /^lid:([a-z]+):/.exec(it.ref);
-  if (m) st = {dc: "DC", montgomery: "MD", princegeorges: "MD", baltimore: "MD", hampton: "VA"}[m[1]] || "";
+  if (m) st = {dc: "DC", montgomery: "MD", princegeorges: "MD", baltimore: "MD", hampton: "VA", nova: "VA"}[m[1]] || "";
   else if (/^topa:/.test(it.ref)) st = "DC";
   var parts; try { parts = AK.parseAddress(it.addr, {}); } catch (e) { parts = []; }
   var M = akIndex(D), cands = [];
