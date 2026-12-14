@@ -1800,7 +1800,7 @@ var Rec = {
   },
   prov: function (p, title) {
     if (!p) return null;
-    return h("span", {class: "mt-prov" + (p.stale || p.behind ? " is-stale" : ""), title: title || (TOOL_NAME[p.tool] + " is usually rebuilt within " + p.cadence + " days" + (p.behind ? ". The tool itself has newer data than this page" : ""))}, p.text);
+    return h("span", {class: "mt-prov" + (p.stale || p.behind ? " is-stale" : ""), title: title || (TOOL_NAME[p.tool] + " is usually rebuilt within " + p.cadence + " days" + (p.behind ? ". The tool itself has newer data than this page; the Terminal picks it up by itself at its next update (every 30 minutes on weekdays, and right after the tool's data changes)" : ""))}, p.text);
   },
   /* a record section: its band names it, counts it and says where its rows come from; data-tool is the tool its rows
      come from (the Sales section's is the tool of its newest row, as its provenance says), which colours the band.

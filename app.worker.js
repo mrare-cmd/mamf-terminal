@@ -1175,7 +1175,8 @@ function provOf(D, tool, market) {
     p.age = days(p.date, today);
     if (p.age > p.cadence) { p.stale = true; p.text += ", " + p.age + " days old"; }
   }
-  if (p.behind) p.text += ". " + TOOL_NAME[tool] + " has newer data";
+  /* since 2026-12-14 the index job refreshes a snapshot that is behind by itself, so this note is short-lived */
+  if (p.behind) p.text += ". " + TOOL_NAME[tool] + " has newer data, due here at the next update";
   return p;
 }
 
