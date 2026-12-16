@@ -901,13 +901,16 @@ function newestSales(D, refs) {
     var g = D.saleOf.get(x.ref);   /* the index's own grouping of one CoStar sale in several tools, then the page's rule */
     if (g != null) { if (gseen.has(g)) return; gseen.add(g); }
     var row = saleRow(D, x.ref, [x.ref], null, x.t === "lid");
-    if (!rows.some(function (y) { return sameSale(y, row); })) rows.push(row);
+    if (g != null) row.members = D.groups[g].filter(function (r) { return D.byRef.has(r); });
+    var t = rows.filter(function (y) { return sameSale(y, row); })[0];
+    if (t) { fillSale(t, row); t.members = t.members.concat(row.members); } else rows.push(row);
   });
   rows.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || SALE_PRI[a.tool] - SALE_PRI[b.tool]; });
   partialPrices(rows);
+  var lid = rows.filter(function (r) { return r.tool === "loanid"; })[0];
   return rows.filter(function (r) { return r.tool !== "loanid"; }).map(function (r) {
-    var x = D.rec(r.ref).o;
-    return {ref: r.ref, tool: r.tool, date: r.date, buyer: x.buyer, seller: x.seller, partial: r.partial || null};
+    return {ref: r.ref, tool: r.tool, date: r.date, buyer: rawOf(D, r, "buyer"), seller: rawOf(D, r, "seller"), partial: r.partial || null, notWhole: notWhole(D, r.members), off: offMarket(D, r.members),
+      later: !!(lid && days(r.date, lid.date) > 30 && !(r.price && lid.price && days(r.date, lid.date) <= 400 && Math.abs(r.price - lid.price) <= 0.005 * lid.price))};   /* (not the same deed recorded later) */   /* LoanID has a later, different sale: this buyer has sold since */
   });
 }
 /* the short check a people search puts beside the card number in the address (?p=<card>.<h4>): never the name itself */
@@ -920,7 +923,10 @@ function contactsModel(D, ref, detail, point) {
      company the buyer of the newest sale?) and for who owns it now (critic B2) */
   var sales = newestSales(D, refs);
   /* the newest WHOLE sale decides who owns it now; a newer part-interest sale only adds its buyer (critic P2) */
-  var whole = sales.filter(function (s) { return !s.partial; });
+  var whole = sales.filter(function (s) { return !s.partial && !s.notWhole && !buyerIsSeller(s); });
+  /* a transfer outside the market names a new owner only when its seller is who bought before (Kite's merger is not a sale by JRK) */
+  whole = whole.filter(function (s, i) { var p = whole.slice(i + 1).filter(function (x) { return x.buyer; })[0]; 
+    return !s.off || !p || anyParty(partiesOf(p.buyer), s.seller, {}) || anyParty(refs.filter(function (r) { return r.indexOf("o360:") === 0; }).map(function (r) { return D.rec(r).o.name; }), s.buyer, {}); });   /* or Owner 360 already names its buyer (Apollo, Bridge) */
   var ctx = {sales: sales, newest: whole[0] || null};
   var P0 = sales[0] && sales[0].partial ? sales[0] : null;
   var views = cardIdxOf(D, refs).map(function (x) { var v = cardView(D, cardFromRow(D, x.i, x.via), ctx); v.cards = [x.i]; return v; });
@@ -945,7 +951,7 @@ function contactsModel(D, ref, detail, point) {
       var grp = v.source && v.source.tool === "owner360" && sellerGroups.indexOf(v.source.ref) >= 0;
       if (grp || coKey(v.company) === sk || coKey(v.name) === sk) { v.g = "parties"; v.role = "Sold the building " + when; v.sold = true; }
     });
-    if (S0.buyer && bk && bk !== sk) all.push({g: "owner", role: "Bought the building " + when, name: null, title: null, company: NM.name(S0.buyer) || String(S0.buyer), phones: [], emails: [], address: null, website: null, text: null,
+    if (S0.buyer && bk && bk !== sk && !S0.later) all.push({g: "owner", role: "Bought the building " + when, name: null, title: null, company: NM.name(S0.buyer) || String(S0.buyer), phones: [], emails: [], address: null, website: null, text: null,
       source: {tool: S0.tool, sub: "sale", when: S0.date, whenTxt: when, whenTitle: "From the " + TOOL_NAME[S0.tool] + " sale of " + when, ref: S0.ref}, buyer: true});
   }
   /* a newer sale at a part-interest price: its buyer is listed under Owner as having bought an interest; nobody moves */
@@ -1370,6 +1376,7 @@ function record(D, ref, opt) {
       mem.forEach(function (m) { rseen.add(m); });
       var pick = mem.filter(function (m) { return D.byRef.has(m); }).sort(function (a, b) { return SALE_PRI[toolOfRef(a)] - SALE_PRI[toolOfRef(b)]; })[0] || c.ref;
       row = saleRow(D, pick, mem, c.tier, toolOfRef(pick) === "loanid");
+      if (row.tool !== "loanid") ["buyer", "seller"].forEach(function (k) { if (!row[k]) row[k] = prettyName(rawOf(D, row, k)); });   /* another record of the same sale names them */
     } else {
       rseen.add(c.ref);
       row = saleRow(D, c.ref, [c.ref], c.tier, !!c.lidSale);
@@ -1383,6 +1390,7 @@ function record(D, ref, opt) {
     if (twin) {
       orderTools(row.chips).forEach(function (t) { if (twin.chips.indexOf(t) < 0) twin.chips.push(t); });
       twin.chips = orderTools(twin.chips); twin.members = twin.members.concat(row.members);
+      fillSale(twin, row);
       if (row.price != null && twin.price != null && row.price !== twin.price) (twin.sources = twin.sources || [{tool: twin.tool, price: twin.price}]).push({tool: row.tool, price: row.price});
       return;
     }
@@ -1393,7 +1401,10 @@ function record(D, ref, opt) {
   /* critic B2: the newest recorded sale's seller is still named as the owner (the deed, LoanID or Owner 360 has not
      caught up): the key facts say who bought it */
   /* critic P2: never from a sale whose price looks partial (a part interest is not a change of owner) */
-  var nsale = rows.filter(function (r) { return r.date && !r.pending && r.buyer && r.tool !== "loanid" && !r.partial; })[0];
+  /* ms8 audit A, D: nor from one that is not the building changing hands */
+  var real = rows.filter(function (r) { return r.date && !r.pending && r.tool !== "loanid" && !r.partial && !notWhole(D, r.members || [r.ref]); });
+  var nsale = real.filter(function (r) { return r.buyer; })[0];
+  if (nsale && buyerIsSeller({buyer: rawOf(D, nsale, "buyer"), seller: rawOf(D, nsale, "seller")})) nsale = null;
   if (nsale) {
     var sk = coKey(nsale.seller), bk = coKey(nsale.buyer);
     var o360Seller = owners.some(function (ow) { return coKey(ow.name) !== bk && (coKey(ow.name) === sk || (D.cardsByRef.get(ow.ref) || []).some(function (i) { return coKey(D.C.get(D.C.rows[i], "company")) === sk; })); });
@@ -1401,6 +1412,13 @@ function record(D, ref, opt) {
     var o360Buyer = owners.some(function (ow) { return bk && coKey(ow.name) === bk; });
     if (sk && sk !== bk && !o360Buyer && (me.owner.deed.some(function (d) { return coKey(d) === sk; }) || lids.some(function (l) { return coKey(l.ownerRaw) === sk; }) || o360Seller))
       me.soldAfter = {date: nsale.date, buyer: nsale.buyer, seller: nsale.seller, tool: nsale.tool, ref: nsale.ref};
+  }
+  /* a newer sale that names its seller, the owner shown here, but not its buyer (1201 Edenham Ct, 12/2/2026): it did sell */
+  var nb = real[0];
+  if (nb && !nb.buyer && nb.seller && !me.soldAfter && days(nb.date, today) <= 730) {   /* after two years without a buyer's name the owner record is the better witness */
+    var sk2 = coKey(nb.seller);
+    if (me.owner.deed.some(function (d) { return coKey(d) === sk2; }) || lids.some(function (l) { return coKey(l.ownerRaw) === sk2; }) || owners.some(function (ow) { return coKey(ow.name) === sk2; }))
+      me.soldAfter = {date: nb.date, buyer: null, seller: nb.seller, tool: nb.tool, ref: nb.ref};
   }
   var top = rows[0] ? rows[0].tool : "mamfdeals";
   me.sales = {items: rows, provs: [provOf(D, top === "loanid" ? "loanid" : top, top === "loanid" ? (lids[0] ? lids[0].market : market) : null)], tool: top};
@@ -1461,6 +1479,8 @@ function record(D, ref, opt) {
   me.ok = true;
   return me;
 }
+/* a sale's buyer or seller as a tool wrote it ("A | B"), from the first of its records that has one */
+function rawOf(D, row, k) { var v = null; [row.ref].concat(row.members || []).some(function (r) { var x = D.rec(r); v = x && x.o[k] || null; return !!v; }); return v; }
 function saleRow(D, ref, members, tier, lidSale) {
   var R = D.rec(ref), o = R.o, tool = toolOfRef(ref), BL = blanketIndex(D);
   var row = {ref: ref, tool: tool, tier: tier, chips: orderTools(uniq(members.map(toolOfRef))), members: members};
@@ -1476,7 +1496,7 @@ function saleRow(D, ref, members, tier, lidSale) {
     row.nm = o.nm || (o.nonmkt ? "Not a market sale" : null);
     row.parcels = lidParcels > 1 ? lidParcels : null;
   }
-  var pf = R.t === "md" ? o.pf : null;
+  var pf = R.t === "md" || R.t === "miqs" ? o.pf : null;
   row.portfolio = !!(pf || (row.parcels && row.parcels > 1));
   row.portfolioNote = pf ? String(pf).replace(/^Part of (a )?/i, "Part of a ").replace(/^Part of a Portfolio$/i, "Part of a portfolio").replace(/ Property /, "-property ").replace(/Sale$/, "sale").replace(/Portfolio$/, "portfolio").replace(/Multi-Property/i, "multi-property")
     : row.parcels > 1 ? "Covers " + row.parcels + " LoanID parcels" : null;
@@ -1491,12 +1511,30 @@ function deedNames(D, refs) {
   return out;
 }
 /* two sale rows are one sale: dates within 7 days, and the price within 0.5% or the same buyer or seller (critic B3) */
+/* why a sale is not the building changing hands (a part interest, single condo units, the same company on both sides, a
+   nominal price), from any tool's record of it; null for an ordinary sale. "Not arm's length" alone is not a reason: a
+   merger is one, and the owner does change (AvalonBay to Equity Residential, 8/17/2026). */
+var NOT_WHOLE = /^(partial interest|single units|under \$10K|buyer and seller are the same)/i;
+function notWhole(D, refs) { var v = null; refs.some(function (r) { var x = D.rec(r); v = x && NOT_WHOLE.test(String(x.o.nm || "")) ? x.o.nm : null; return !!v; }); return v; }
+function offMarket(D, refs) { return refs.some(function (r) { var x = D.rec(r); return !!(x && (x.o.nonmkt || /arms/i.test(String(x.o.nm || "")))); }); }
+/* a sale whose buyer tells us nothing about who owns it now: the seller is among the buyers (a tax-credit partner joined:
+   "DC Housing Authority | Wells Fargo"), or the name is only a state ("Maryland Llc") */
+function buyerIsSeller(o) {
+  var sk = coKey(o.seller); if (!String(o.buyer || "").trim()) return false;
+  return /^(the )?(maryland|virginia|west virginia|delaware|pennsylvania|district of columbia|washington)( l\.?l\.?c\.?| inc\.?)?$/i.test(String(o.buyer).trim()) ||
+    !!sk && String(o.buyer).split(/\s*[|;]\s*/).some(function (b) { return coKey(b) === sk; });
+}
 function sameSale(a, b) {
   if (!a.date || !b.date || Math.abs(days(a.date, b.date)) > 7) return false;
   if (a.price && b.price && Math.abs(a.price - b.price) <= 0.005 * Math.max(a.price, b.price)) return true;
   var ba = coKey(a.buyer), bb = coKey(b.buyer), sa = coKey(a.seller), sb = coKey(b.seller);
-  return !!((ba && ba === bb) || (sa && sa === sb));
+  if ((ba && ba === bb) || (sa && sa === sb)) return true;
+  /* one tool has no price (MAMF Deals often has neither price nor parties): the same address within the week is the sale;
+     on the same day it is, whatever each tool gives as this building's share of the price */
+  return a.tool !== b.tool && (!a.price || !b.price || Math.abs(days(a.date, b.date)) <= 1) && !!a.addr && NM.key(shortAddr(a.addr)) === NM.key(shortAddr(b.addr));
 }
+/* the row kept of two takes what it lacks from the other */
+function fillSale(t, r) { ["price", "units", "ppu", "buyer", "seller"].forEach(function (k) { if ((t[k] == null || t[k] === "") && r[k] != null && r[k] !== "") { t[k] = r[k]; if (k === "units") t.grain = r.grain; } }); if (!t.nm && r.nm) t.nm = r.nm; }
 /* critic B4: a price per unit under 35% of the sale before it, within 24 months, is most likely a partial interest or a
    share of a portfolio: the row says so and shows no per-unit figure. `rows` newest first. */
 function partialPrices(rows) {
@@ -1505,7 +1543,7 @@ function partialPrices(rows) {
     var ppu = r.ppu || (r.units ? r.price / r.units : null); if (!ppu) return;
     for (var j = i + 1; j < rows.length; j++) {
       var p = rows[j]; if (!p.date || !p.price || p.portfolio) continue;
-      var gap = days(p.date, r.date); if (gap == null || gap > 730) return;
+      var gap = days(p.date, r.date); if (gap == null || gap > 730) return; if (gap <= 7) continue;   /* the same sale in another tool */
       var pp = p.ppu || (p.units ? p.price / p.units : null); if (!pp) return;
       if (ppu < 0.35 * pp) { var mo = Math.max(1, Math.round(gap / 30.44)); r.partial = {prevPrice: p.price, prevDate: p.date, months: mo, note: "Price looks partial (" + (gap < 45 ? gap + (gap === 1 ? " day" : " days") : mo + (mo === 1 ? " month" : " months")) + " after a " + money(p.price) + " sale)"}; }
       return;

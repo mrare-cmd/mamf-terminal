@@ -174,7 +174,14 @@ function nearBld0(D, ref, today) {
     all.concat(extra).forEach(function (t) { if (t !== s && t.tool !== "loanid" && Math.abs(days(t.date, s.date)) <= 10) [t.ref].concat(t.members || []).forEach(function (r) { var y = D.rec(r); put1(y && y.o); }); });
     return l.join(" | ") || null;
   };
-  var inside = function (s) { return !!any(s, function (y) { return y.nonmkt || y.nm; }); };   /* between related companies, or a nominal price */
+  /* between related companies, a part interest, single units, or a nominal price. "Not a market sale" alone can be a merger,
+     and then the owner does change (AvalonBay to Equity): only with the same party on both sides, or one side unknown */
+  var inside = function (s) {
+    var m = [s.ref].concat(s.members || []), p, q;
+    if (m.some(function (r) { var y = D.rec(r); return !!(y && y.o.nm); })) return true;
+    if (!offMarket(D, m)) return false;
+    p = party(s, "buyer"); q = party(s, "seller"); return !p || !q || anyParty(partiesOf(p), q, skip);
+  };
   var kin = rows.filter(inside);
   var whole = rows.filter(function (s) { return !s.partial && !inside(s) && !(s.tool === "loanid" && kin.some(function (t) { return Math.abs(days(t.date, s.date)) <= 10; })); });
   var named = whole.filter(function (s) { return s.tool !== "loanid" && party(s, "buyer"); })[0] || null, newest = whole[0] || null;
