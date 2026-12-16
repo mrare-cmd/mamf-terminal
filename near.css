@@ -59,6 +59,10 @@
 .mt-rec-wrap.has-brief > .mt-brief { position: sticky; top: var(--mt-s5); margin: var(--mt-s5) var(--mt-gutter) 0 0; }
 .mt-brief-btn[aria-pressed="true"] { background: var(--mt-bg-selected); }
 
+/* a long mailing address in Who to call is cut with an ellipsis (its copy button stays beside it) instead of running into
+   the next column */
+.mt-table--call td .mt-cell-sub.mt-call-line { display: flex; }
+
 @media (max-width: 1439px) {
   .mt-near { grid-template-columns: minmax(0, 1fr) 348px; column-gap: 28px; }
   .mt-table--near th, .mt-table--near td { padding-left: 8px; padding-right: 8px; }
