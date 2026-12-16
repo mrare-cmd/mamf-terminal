@@ -1,0 +1,81 @@
+/* MAMF Terminal: owners near a sale, and the call brief (DESIGN.md section 19). Loads after color.css: --tc and --tc-i
+   (a tool's ink and icon) come from there, by data-tool. */
+
+/* ---- Today: the sales rows carry "25 owners nearby" where the other rows carry "Open in <tool>" */
+.mt-near-btn { justify-self: start; }
+.mt-near-none { justify-self: start; padding-left: 10px; font-size: var(--mt-fs-meta); color: var(--mt-text-3); }
+
+/* ---- the list, and the brief beside it */
+.mt-near { display: grid; grid-template-columns: minmax(0, 1fr) 408px; column-gap: var(--mt-s7); align-items: start; max-width: 1520px; padding: var(--mt-s5) var(--mt-gutter) var(--mt-s8); }
+.mt-near.is-empty { display: block; }
+.mt-near-main { min-width: 0; }
+.mt-near-head { align-items: flex-start; }
+.mt-near-acts { display: flex; gap: var(--mt-s2); flex: none; padding-top: 30px; }
+.mt-near .mt-facts { padding-top: var(--mt-s4); }
+.mt-near .mt-fact-value .mt-trunc { display: block; max-width: 300px; overflow: hidden; text-overflow: ellipsis; }
+.mt-near-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--mt-s3); margin: var(--mt-s4) 0 var(--mt-s2); }
+.mt-near-exp { margin-left: auto; }
+.mt-near-note { margin: 0 0 var(--mt-s2); font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-text-2); }
+.mt-table--near td { height: 52px; }
+.mt-table--near .mt-trunc { display: block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; }
+.mt-near-own { font-weight: 500; }
+.mt-table--near .mt-call-line { display: inline-flex; }
+/* the owner whose brief is open. Not .is-selected: that one belongs to the keyboard and goes with the focus */
+.mt-table tbody tr.is-on td, .mt-table tbody tr.is-on:hover td { background: var(--mt-accent-tint); }
+.mt-table tbody tr.is-on td:first-child { box-shadow: inset 2px 0 0 var(--mt-accent); }
+.mt-near-side { position: sticky; top: var(--mt-s5); min-width: 0; }
+
+/* ---- the call brief */
+.mt-brief { border: 1px solid var(--mt-line-strong); border-radius: var(--mt-r-md); background: var(--mt-bg); overflow: auto; max-height: calc(100vh - 100px); }
+.mt-brief-head { position: relative; padding: var(--mt-s4) 20px 14px; border-bottom: 1px solid var(--mt-line); }
+.mt-brief-name { margin: 0; padding-right: 32px; font-size: 18px; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; }
+.mt-brief-sub { margin: 0; font-size: var(--mt-fs-cell); line-height: var(--mt-lh-cell); color: var(--mt-text-2); }
+.mt-brief-note { margin: 4px 0 0; font-size: var(--mt-fs-cell); line-height: var(--mt-lh-cell); color: var(--mt-warn); }
+.mt-brief .mt-brief-x { position: absolute; top: 10px; right: 10px; }
+.mt-brief-ph { display: flex; align-items: center; gap: var(--mt-s2); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.mt-brief-ph.is-first { margin-top: var(--mt-s2); }
+.mt-brief-ph .mt-call-line { flex: none; }
+.mt-brief-ph .mt-tel { font-weight: 500; }
+.mt-brief-ph.is-first .mt-tel { font-size: var(--mt-fs-h2); line-height: var(--mt-lh-h2); font-weight: 600; }
+.mt-brief-who { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--mt-fs-meta); color: var(--mt-text-2); }
+.mt-brief-more { display: inline-block; margin-top: 4px; font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-accent); }
+.mt-brief-sec { padding: 14px 20px 13px; border-bottom: 1px solid var(--mt-line); }
+.mt-brief-sec:last-child { border-bottom: 0; }
+.mt-brief-sec h3 { display: flex; align-items: center; gap: 7px; margin: 0 0 var(--mt-s2); font-size: var(--mt-fs-cell); line-height: var(--mt-lh-cell); font-weight: 600; color: var(--tc); }
+.mt-brief-sec h3::before { content: ""; flex: none; width: 15px; height: 15px; background: currentColor; -webkit-mask: var(--tc-i) center / contain no-repeat; mask: var(--tc-i) center / contain no-repeat; }
+.mt-brief-lead { margin: 0 0 var(--mt-s2); font-size: var(--mt-fs-body); line-height: var(--mt-lh-body); }
+.mt-brief-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--mt-s4); font-size: var(--mt-fs-cell); line-height: var(--mt-lh-cell); font-variant-numeric: tabular-nums; }
+.mt-brief-row + .mt-brief-row { margin-top: 6px; }
+.mt-brief-a { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.mt-brief-a a { color: var(--mt-text); }
+.mt-brief-a a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.mt-brief-b { text-align: right; white-space: nowrap; }
+.mt-brief-b b { font-weight: 600; }
+.mt-brief-s { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--mt-fs-meta); line-height: var(--mt-lh-meta); color: var(--mt-text-2); }
+.mt-brief-foot { display: flex; gap: var(--mt-s2); padding: var(--mt-s3) 20px var(--mt-s4); }
+
+/* ---- on a building page: docked beside the record */
+.mt-rec-wrap.has-brief { display: grid; grid-template-columns: minmax(0, 1240px) 384px; align-items: start; }
+.mt-rec-wrap.has-brief > .mt-brief { position: sticky; top: var(--mt-s5); margin: var(--mt-s5) var(--mt-gutter) 0 0; }
+.mt-brief-btn[aria-pressed="true"] { background: var(--mt-bg-selected); }
+
+@media (max-width: 1439px) {
+  .mt-near { grid-template-columns: minmax(0, 1fr) 348px; column-gap: 28px; }
+  .mt-table--near th, .mt-table--near td { padding-left: 8px; padding-right: 8px; }
+  .mt-table--near .mt-trunc { max-width: 170px; }
+  .mt-brief-head, .mt-brief-sec, .mt-brief-foot { padding-left: var(--mt-s4); padding-right: var(--mt-s4); }
+  .mt-near-head { flex-wrap: wrap; } .mt-near-acts { padding-top: 0; }
+  /* no room for a second column on a building page: the brief floats over its right side */
+  .mt-rec-wrap.has-brief { display: block; }
+  .mt-rec-wrap.has-brief > .mt-brief { position: fixed; z-index: 40; top: 72px; right: 28px; width: 360px; margin: 0; box-shadow: var(--mt-float); }
+}
+@media (max-width: 1279px) { .mt-near-mat { display: none; } }   /* the brief says it */
+@media (max-width: 1099px) {
+  .mt-near { grid-template-columns: minmax(0, 1fr) 316px; column-gap: 20px; }
+  .mt-table--near th:nth-child(4), .mt-table--near td:nth-child(4) { display: none; }
+  .mt-table--near .mt-trunc { max-width: 140px; }
+}
+@media print {
+  .mt-near-side, .mt-brief { position: static !important; max-height: none; box-shadow: none !important; }
+  .mt-near-tools, .mt-near-acts, .mt-brief-foot, .mt-brief-x { display: none; }
+}
