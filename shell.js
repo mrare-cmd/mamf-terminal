@@ -1670,7 +1670,7 @@ Views.register("home", {
 
 /* ============================================================================================ ROUTER */
 var Router = (function () {
-  var KEYS = ["v", "t", "r", "q", "p", "preset"], KNOWN = ["today", "search", "rec", "watch", "home"];
+  var KEYS = ["v", "t", "r", "q", "p", "preset"], KNOWN = ["today", "search", "rec", "near", "watch", "home"];
   /* every route value is allow-listed (browser review finding 5): v a view (or "tool"), t one of the five tools (or a
      one-letter search group), r a ref the drivers can parse, q plain text. Anything else is dropped. */
   function clean(o) {

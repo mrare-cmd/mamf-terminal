@@ -34,7 +34,7 @@ function dir(name) {
   if (backAt && Date.now() - backAt < 1500) { backAt = 0; return -1; }   /* our own back links add or replace an entry, so the number does not say it */
   if (was === null || i === was) return 0;
   if (i < was) return -1;
-  return name === "rec" || name === "search" ? 1 : 0;
+  return name === "rec" || name === "search" || name === "near" ? 1 : 0;
 }
 function play(el, d) {
   var host = document.getElementById("mt-view");
@@ -60,7 +60,7 @@ function settle(a) {
    (some tens of ms), so it is held invisible until then, at most 150 ms: without that the LAST building showed for a
    moment. That holds for the keyboard too; only the slide is left out there. */
 function page(el, name, same) {
-  var d = dir(name), late = name === "rec" || name === "search";
+  var d = dir(name), late = name === "rec" || name === "search" || name === "near";
   if (MT.config && MT.config.motion === false) return;   /* the switch turns the hold off too */
   if (pend) { clearTimeout(pend.t); if (pend.hold) pend.hold.cancel(); pend = null; }
   if (!el || typeof el.animate !== "function") return;

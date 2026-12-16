@@ -982,14 +982,14 @@ function contactBrief(D, ref) {
    addresses de-duplicated, none dropped. Sorted by group, then the highest LoanID priority among their buildings. */
 function callList(D, items, opt) {
   opt = opt || {};
-  var people = [], byName = new Map(), withC = 0, missing = [];
+  var people = [], byName = new Map(), withC = 0, missing = [], only = opt.only || null;   /* only: these groups of people (the near page exports owners and their contacts) */
   (items || []).forEach(function (it) {
     var m = contactsModel(D, it.ref), any = false;
     if (m.ok && m.groups) m.groups.forEach(function (g) {
-      if (g.key === "parties" && !opt.parties) return;
+      if (g.key === "parties" && !opt.parties || only && only.indexOf(g.key) < 0) return;
       g.rows.forEach(function (r) {
         var ph = r.phones.filter(function (p) { return p.ok; }), em = r.emails.filter(function (e) { return e.ok; });
-        if (!ph.length && !em.length) return;
+        if (!ph.length && !em.length || opt.leave && opt.leave(it.ref, r)) return;
         any = true;
         var nk = NM.key(r.display) || "?", keys = ph.map(function (p) { return "p" + p.digits; }).concat(em.map(function (e) { return "e" + e.addr.toLowerCase(); }));
         /* the same person on another building: the same name and a shared phone or email */
@@ -1589,11 +1589,16 @@ function owner(D, ref, opt) {
 
 /* ============================================================================================ Today */
 var TODAY_GROUPS = [
-  ["topa_new", "New TOPA filings"], ["lid_maturity", "Loans maturing or just matured"], ["miq_listing_new", "New listings"], ["sales", "Sales recorded"],
+  ["sold", "Just sold"], ["topa_new", "New TOPA filings"], ["lid_maturity", "Loans maturing or just matured"], ["miq_listing_new", "New listings"], ["sales", "Other new sales"],
   ["o360_event", "Owner events"], ["lid_recorder", "DC recorder filings"], ["miq_info_new", "New listing information"]
 ];
 /* the windows and merges of Today, as plain rules over today.json (tools/test_app.js applies the same) */
-function todayKept(D, today) {
+function todayKept(D, today) {   /* the same index and the same day give the same list: worked out once */
+  var k = today + "|" + Object.keys(D.shas).length + "|" + Object.keys(D.tools).length;
+  if (!D.kept || D.keptKey !== k) { D.kept = todayKept0(D, today); D.keptKey = k; }
+  return D.kept;
+}
+function todayKept0(D, today) {
   var J = D.today, A = D.asOf(), sun = sundayOf(today), G = (J && J.groups) || {};
   var rule = {
     topa_new: function (it) { return !(A.topa && A.topa.latest_week) || it.wk === A.topa.latest_week; },
@@ -1625,7 +1630,33 @@ function todayKept(D, today) {
     var k = g != null ? "g" + g : R && it.date ? "d" + it.date + "|" + firstNum(R.o.addr) + "|" + (R.o.price || "") : "r" + it.ref;
     if (sk.has(k)) return; sk.add(k); sales.push(it);
   });
+  /* "Just sold" (owner, 2026-12-16): also every sale that closed in the last 60 days within a mile of a LoanID building,
+     so a sale stays on the list while it is still a reason to call */
+  var since = addDays(today, -NEAR.soldDays);
+  ["md", "miqs"].forEach(function (t) {
+    var T = D.T[t]; if (!T) return;
+    T.rows.forEach(function (r) {
+      var dt = T.get(r, "date"), un = T.get(r, "units"); if (!isDate(dt) || dt < since || dt > today || T.get(r, "pending") || !(un >= NEAR.minUnits)) return;
+      var g = D.saleOf.get(r[0]), k = g != null ? "g" + g : "d" + dt + "|" + firstNum(T.get(r, "addr")) + "|" + (T.get(r, "price") || "");
+      if (sk.has(k) || !hasNear(D, r[0])) return; sk.add(k);
+      sales.push({kind: t === "md" ? "md_latest" : "miq_sale_new", ref: r[0], date: dt, title: T.get(r, "addr") || T.get(r, "name"), extra: true});
+    });
+  });
   sales.sort(function (a, b) { return String(b.date || "0").localeCompare(String(a.date || "0")); });
+  /* CoStar sometimes holds one sale twice (two parcels: 1303 N Calvert St with 12 and with 6 units, days apart): the
+     same address within 10 days is one row, the one with more units */
+  var kept = [];
+  sales.forEach(function (it) {
+    var R = D.rec(it.ref), ak = R && R.o.addr ? NM.key(shortAddr(R.o.addr)) + "|" + String(R.o.city || "").toLowerCase() : null, i = -1;
+    if (ak && isDate(it.date)) kept.forEach(function (x, j) { if (i < 0 && x.ak === ak && isDate(x.it.date) && Math.abs(days(x.it.date, it.date)) <= 10) i = j; });
+    var u = R && R.o.units || 0;
+    if (i < 0) kept.push({ak: ak, u: u, it: it}); else if (u > kept[i].u) kept[i] = {ak: ak, u: u, it: it};
+  });
+  sales = kept.map(function (x) { return x.it; });
+  /* the sales with LoanID buildings around them are the calls to make; the rest (Pennsylvania, the Shenandoah) follow in their own group */
+  sales.forEach(function (it) { it.near = isDate(it.date) && hasNear(D, it.ref); });
+  K.sold = sales.filter(function (it) { return it.near; });
+  sales = sales.filter(function (it) { return !it.near; });
   K.sales = sales;
   /* Owner 360 loan maturities that the LoanID group already lists (a linked LoanID building in it) */
   var lm = new Set(K.lid_maturity.map(function (it) { return it.ref; }));
@@ -1648,6 +1679,7 @@ function todayModel(D, opt) {
     lid_recorder: function () { var p = provOf(D, "loanid", "dc"); p.text = "DC recorder, last 45 days. " + p.text; return p; },
     miq_listing_new: function () { var p = provOf(D, "marketiq"); p.text = "MarketIQ, added since " + mdy(sun); return p; },
     miq_info_new: function () { var p = provOf(D, "marketiq"); p.text = "MarketIQ, new since " + mdy(sun); return p; },
+    sold: function () { var p = provs.sales(); p.text = "Closed in the last " + NEAR.soldDays + " days. " + p.text; return p; },
     sales: function () {
       var p = provOf(D, "mamfdeals"), m = provOf(D, "marketiq");
       p.text = "MAMF Deals" + (p.stale ? " (" + p.age + " days old)" : "") + " and MarketIQ" + (A.marketiq_sales_import ? ", newest CoStar import " + mdy(etDateOfTs(A.marketiq_sales_import)) : "");
@@ -1703,6 +1735,7 @@ function todayItem(D, it, today) {
     x.faint = o.ppu && !(R && R.t === "md" && o.pf) ? money(o.ppu) + " per unit" : R && R.t === "md" && o.pf ? "Portfolio sale" : null;
     x.figK = "Price"; x.fig = money(o.price); x.figNone = o.price == null ? "not reported" : null;
     x.when = it.date ? when("Sold") : "Under contract";
+    x.extra = !!it.extra; x.near = !!it.near;
     if (x.addr && o.city && R && R.t === "md" && x.place.indexOf(o.city) < 0) x.place = place(o.city, o.st);
   } else if (it.kind === "o360_event") {
     var ow = it.owner_ref ? D.rec(it.owner_ref) : null;
@@ -2058,6 +2091,8 @@ var OPS = {
     return {ok: true};
   }
 };
+importScripts("near.js");             /* owners near a sale, the call brief; uses everything above */
+
 self.onmessage = function (e) {
   var m = e.data || {}, f = OPS[m.op];
   if (!f) { post({id: m.id, ok: false, error: "unknown op " + m.op}); return; }
