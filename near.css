@@ -5,6 +5,17 @@
 .mt-near-btn { justify-self: start; }
 .mt-near-none { justify-self: start; padding-left: 10px; font-size: var(--mt-fs-meta); color: var(--mt-text-3); }
 
+/* ---- "Owners nearby" on a sale: the Sales table of a building page, its header, and the bar above a framed tool */
+.mt-table .mt-col-near { width: 1%; }
+.mt-table td.mt-col-near a, .mt-table td.mt-col-near a:hover { color: var(--mt-text); text-decoration: none !important; }
+.mt-near-go, .mt-near-go:hover, .mt-col-near .mt-btn:hover { text-decoration: none; }
+@media (max-width: 1279px) {   /* no room for the words: the icon, with its title */
+  .mt-rec-head.is-compact .mt-near-lab, .mt-col-near .mt-near-lab { display: none; }
+  .mt-rec-head.is-compact .mt-near-go, .mt-col-near .mt-btn { padding: 0 8px; }
+}
+.mt-ctx-near { flex: none; }
+.mt-ctx-near[hidden] { display: none; }
+
 /* ---- the list, and the brief beside it */
 .mt-near { display: grid; grid-template-columns: minmax(0, 1fr) 408px; column-gap: var(--mt-s7); align-items: start; max-width: 1520px; padding: var(--mt-s5) var(--mt-gutter) var(--mt-s8); }
 .mt-near.is-empty { display: block; }

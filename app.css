@@ -690,6 +690,16 @@ tr:hover > .mt-note-cell:empty::before, tr:focus-within > .mt-note-cell:empty::b
 /* below 1280 the Note column is dropped; this icon after the building name carries the note in its title */
 .mt-note-flag { display: none; margin-left: 6px; color: var(--mt-text-3); vertical-align: -2px; }
 
+/* ------------------------------------------------------------------ Today's regions: plain words in a row, the one shown
+   underlined in ink like a section link; the joined control under it is a different choice (what to show of it) */
+.mt-regions { display: flex; flex-wrap: wrap; gap: 0 4px; margin: var(--mt-s4) -8px 0; border-bottom: 1px solid var(--mt-line); }
+.mt-region { position: relative; height: 36px; padding: 0 10px; border: 0; background: none; font-size: var(--mt-fs-body); font-weight: 500; color: var(--mt-text-2); white-space: nowrap; }
+.mt-region:hover { color: var(--mt-text); background: var(--mt-bg-hover); }
+.mt-region[aria-checked="true"] { color: var(--mt-text); font-weight: 600; }
+.mt-region[aria-checked="true"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; background: var(--mt-text); }
+.mt-region:focus-visible { outline-offset: -2px; }
+.mt-regions + .mt-toolbar { margin-top: var(--mt-s4); }
+
 /* ------------------------------------------------------------------ Today feed
    Groups are full-bleed like tables: the group pulls 8px into the gutter and every row pads 8px back. */
 .mt-feed-group { margin: var(--mt-s6) -8px 0; }

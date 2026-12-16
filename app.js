@@ -979,6 +979,7 @@ function backLink(params) {
     rt = {v: b.v, r: b.params.r, q: b.params.q, t: b.params.t};
     label = b.v === "search" ? "Results for “" + (b.params.q || "") + "”" : b.v === "watch" ? "Watchlist" : b.v === "rec" || b.v === "near" ? (b.title || "Back") : "Today";
   }
+  if (params && params.v === "near" && NearPage.tool && NearPage.tool.ref === params.r) { label = TOOL_NAME[NearPage.tool.tool]; rt = {v: "tool", t: NearPage.tool.tool, r: NearPage.tool.open}; }
   var a = link(rt, [ico("arrow-left", 14), label], "mt-back");
   a.addEventListener("click", function (e) { if (plainClick(e)) { App.restoreNext = true; if (MT.motion) MT.motion.back(); } }, true);
   return a;
@@ -1034,10 +1035,30 @@ var Today = {
   watchChanged: function () { if (Today.model) Today.render(true); },
   reset: function () { Today.model = null; Today.near = {}; Today.nearOf = null; Today.nearBusy = false; Seen.reset(); var c = document.querySelector('#mt-rail [data-view="today"] .mt-rail-count'); if (c) c.remove(); },
   watched: function (it) { return Watch.any(it.watchRefs); },
+  /* the region the page shows (owner, 2026-12-16): remembered per person. A group with nothing in the region is not shown
+     at all: TOPA filings and the DC recorder are only ever the DMV's. The worker says each item's region (regionOf). */
+  REGIONS: [["all", "All regions"], ["dmv", "DMV", "DC, Northern Virginia, Montgomery County and Prince George’s County"], ["baltimore", "Baltimore", "Baltimore City and Baltimore County"],
+    ["evirginia", "Eastern Virginia", "Richmond, Hampton Roads and the rest of eastern Virginia"], ["wv", "West Virginia"], ["pa", "Pennsylvania"], ["outlying", "Outlying areas", "Delaware, and the rest of Maryland and Virginia"]],
+  region: function () { var r = lsGet("region", "all"); return Today.REGIONS.some(function (x) { return x[0] === r; }) ? r : "all"; },
+  here: function (it) { var r = Today.region(); return r === "all" || it.region === r; },
+  regionBar: function () {
+    var cur = Today.region(), n = {all: 0}, bar = h("div", {class: "mt-regions", role: "radiogroup", "aria-label": "Region"});
+    Today.model.groups.forEach(function (g) { g.items.forEach(function (it) { n.all++; n[it.region] = (n[it.region] || 0) + 1; }); });
+    Today.REGIONS.forEach(function (r) {
+      var on = r[0] === cur, b = h("button", {class: "mt-region", type: "button", role: "radio", "aria-checked": on ? "true" : "false", tabindex: on ? "0" : "-1", dataset: {region: r[0]}, title: r[2] || null}, r[1], " ", h("span", {class: "mt-seg-n"}, int(n[r[0]] || 0)));
+      b.addEventListener("click", function () {
+        lsSet("region", r[0]); $("mt-view").scrollTop = 0; Today.render();
+        var f = Today.el.querySelector('.mt-region[data-region="' + r[0] + '"]'); if (f) f.focus({preventScroll: true});
+      });
+      bar.appendChild(b);
+    });
+    segKeys(bar);
+    return bar;
+  },
   counts: function () {
     var m = Today.model, n = {all: 0, unseen: 0, watch: 0};
     if (!m) return n;
-    m.groups.forEach(function (g) { g.items.forEach(function (it) { n.all++; if (!Seen.is(it.key)) n.unseen++; if (Today.watched(it)) n.watch++; }); });
+    m.groups.forEach(function (g) { g.items.forEach(function (it) { if (!Today.here(it)) return; n.all++; if (!Seen.is(it.key)) n.unseen++; if (Today.watched(it)) n.watch++; }); });
     return n;
   },
   render: function (keep) {
@@ -1063,20 +1084,23 @@ var Today = {
     segKeys(seg);
     var markAll = h("button", {class: "mt-btn mt-btn--quiet mt-btn--sm", type: "button", title: "Mark all as seen  (Shift E)", disabled: n.unseen ? null : true}, ico("check"), "Mark all as seen");
     markAll.addEventListener("click", Today.markAll);
+    page.appendChild(Today.regionBar());
     page.appendChild(h("div", {class: "mt-toolbar"}, seg, markAll));
-    var shown = 0;
+    var shown = 0, inAll = Today.region() === "all";
     m.groups.forEach(function (g) {
-      var items = g.items.filter(function (it) { return Today.filter === "all" || (Today.filter === "unseen" ? !Seen.is(it.key) : Today.watched(it)); });
-      if (Today.filter !== "all" && !items.length) return;
+      var items = g.items.filter(function (it) { return Today.here(it); }).filter(function (it) { return Today.filter === "all" || (Today.filter === "unseen" ? !Seen.is(it.key) : Today.watched(it)); });
+      if ((Today.filter !== "all" || !inAll) && !items.length) return;
       /* watched buildings first inside each group */
       items = items.filter(Today.watched).concat(items.filter(function (it) { return !Today.watched(it); }));
       shown += items.length;
       var expanded = Today.open[g.kind] !== false;
-      var tog = h("button", {class: "mt-feed-toggle", type: "button", "aria-expanded": expanded ? "true" : "false"}, ico("chev-down"), g.title, " ", h("span", {class: "mt-feed-n"}, int(items.length)));
+      /* a region without LoanID buildings has only the second group of sales: there they are simply what just sold */
+      var title = g.kind === "sales" && !inAll && !m.groups.some(function (y) { return y.kind === "sold" && y.items.some(Today.here); }) ? "Just sold" : g.title;
+      var tog = h("button", {class: "mt-feed-toggle", type: "button", "aria-expanded": expanded ? "true" : "false"}, ico("chev-down"), title, " ", h("span", {class: "mt-feed-n"}, int(items.length)));
       tog.addEventListener("click", function () { Today.open[g.kind] = !expanded; if (MT.motion) MT.motion.regroup(Today.el, g.kind, Today.render); else Today.render(); });
       var sec = h("section", {class: "mt-feed-group", dataset: {kind: g.kind, tool: TOOL_NAME[g.prov.tool] ? g.prov.tool : null}}, h("div", {class: "mt-feed-head"}, tog, h("span", {class: "mt-feed-prov" + (g.prov.stale || g.prov.behind ? " mt-prov is-stale" : ""), title: TOOL_NAME[g.prov.tool] + " is usually updated within " + g.prov.cadence + " days"}, g.prov.text)));
       if (expanded) {
-        var list = h("div", {class: "mt-feed", role: "list", "aria-label": g.title});
+        var list = h("div", {class: "mt-feed", role: "list", "aria-label": title});
         var lim = Today.showAll[g.kind] ? items.length : 12;
         if (!items.length) list.appendChild(h("p", {class: "mt-empty mt-feed-empty"}, Today.emptyText(g)));
         items.slice(0, lim).forEach(function (it) { list.appendChild(Today.row(it)); });
@@ -1090,6 +1114,7 @@ var Today = {
       }
       page.appendChild(sec);
     });
+    if (!shown && Today.filter === "all" && !inAll) page.appendChild(h("div", {class: "mt-empty-page"}, h("h2", {class: "mt-h2"}, "Nothing new in " + Today.REGIONS.filter(function (r) { return r[0] === Today.region(); })[0][1]), h("p", null, "New sales, listings and loan dates show here as they arrive.")));
     if (!shown && Today.filter !== "all") page.appendChild(h("div", {class: "mt-empty-page"}, h("h2", {class: "mt-h2"}, Today.filter === "unseen" ? "You’ve seen everything here" : nw ? "No updates on your " + int(nw) + " watched " + (nw === 1 ? "building" : "buildings") : "You’re not watching any buildings yet"),
       h("p", null, Today.filter === "unseen" ? "New filings, listings, sales, loan dates and owner events show here as they arrive." : nw ? "Their new filings, listings, sales, loan dates and owner events show here." : "Choose Watch on a building’s page, or press W on a search result.")));
     page.appendChild(h("p", {class: "mt-foot-prov"}, "Built " + (m.built ? new Date(m.built).toLocaleString("en-US", {month: "numeric", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"}) : "at an unknown time") + " from the five tools. Each group follows its tool’s own rule for what is new."));
@@ -1221,7 +1246,7 @@ var Today = {
   },
   markAll: function () {
     var m = Today.model; if (!m) return;
-    var keys = []; m.groups.forEach(function (g) { g.items.forEach(function (it) { if (!Seen.is(it.key)) keys.push(it.key); }); });
+    var keys = []; m.groups.forEach(function (g) { g.items.forEach(function (it) { if (Today.here(it) && !Seen.is(it.key)) keys.push(it.key); }); });   /* only the region on screen */
     if (!keys.length) return;
     Seen.set(keys, true); Seen.firstVisit = false; Today.render();
     toast("Marked " + int(keys.length) + " as seen.", {action: {label: "Undo", run: function () { Seen.set(keys, false); Today.render(); }}});
@@ -1229,13 +1254,13 @@ var Today = {
 };
 function segKeys(seg) {
   seg.addEventListener("keydown", function (e) {
-    var its = Array.prototype.slice.call(seg.querySelectorAll(".mt-seg-item")), i = its.indexOf(document.activeElement);
+    var its = Array.prototype.slice.call(seg.querySelectorAll('[role="radio"]')), i = its.indexOf(document.activeElement);
     if (i < 0) return;
     var n = e.key === "ArrowRight" || e.key === "ArrowDown" ? i + 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? i - 1 : null;
     if (n == null) return;
     e.preventDefault(); n = (n + its.length) % its.length; its[n].click();
-    var again = seg.isConnected ? seg : document.querySelector('.mt-seg[aria-label="' + seg.getAttribute("aria-label") + '"]');
-    var b = again && again.querySelectorAll(".mt-seg-item")[n]; if (b) b.focus();
+    var again = seg.isConnected ? seg : document.querySelector('[role="radiogroup"][aria-label="' + seg.getAttribute("aria-label") + '"]');
+    var b = again && again.querySelectorAll('[role="radio"]')[n]; if (b) b.focus();
   });
 }
 var Rail = {
@@ -1881,7 +1906,7 @@ var Rec = {
         h("p", {class: "mt-rec-sub"}, [m.name, m.place].filter(Boolean).join(", ")),
         also, Rec.toolRow(m)),
       nav,
-      h("div", {class: "mt-rec-actions"}, Brief.button(m), watch, Rec.copyBtn("building")));
+      h("div", {class: "mt-rec-actions"}, m.near ? NearPage.link(m.near, m.title, "mt-btn mt-near-go") : null, Brief.button(m), watch, Rec.copyBtn("building")));
     root.appendChild(head);
     var fx = Rec.facts(m); if (fx) root.appendChild(fx);
     root.appendChild(Call.section(m.contacts, Rec.det, Rec.callCtx(m)));
@@ -2110,6 +2135,7 @@ var Rec = {
       {key: "ppu", label: "Per unit", num: true, sort: function (x) { return x.portfolio || x.partial ? null : x.ppu; }, cell: function (x) { return x.portfolio ? h("span", {class: "mt-none", title: x.portfolioNote || "A portfolio sale"}, "Portfolio") : x.partial ? h("span", {class: "mt-flag", title: x.partial.note}, "Looks partial") : money(x.ppu); }},
       {key: "buyer", label: "Buyer", sort: function (x) { return x.buyer; }, cell: function (x) { return x.buyer ? h("span", {class: "mt-trunc", title: x.buyer}, x.buyer) : null; }},
       {key: "seller", label: "Seller", sort: function (x) { return x.seller; }, cell: function (x) { return x.seller ? h("span", {class: "mt-trunc", title: x.seller}, x.seller) : null; }},
+      {key: "near", label: "Owners nearby", sr: true, cls: "mt-col-near", blank: true, cell: function (x) { return x.near ? NearPage.link(x.near, m.title + (x.date ? ", sale of " + mdy(x.date) : ""), "mt-btn mt-btn--sm") : null; }},
       /* where the figures come from, and the way into each tool that has this sale: the owning tool first (its button),
          then every other tool that has the same sale, each opening its own record of it (links.md 1, sales) */
       {key: "from", label: "From, open in", cls: "mt-col-from", sort: function (x) { return TOOL_NAME[x.tool]; }, cell: function (x) {
@@ -2472,9 +2498,40 @@ var Brief = {
 var NearPage = {
   el: null, m: null, params: null, st: {},
   RANGES: [["sim", null], ["5", "Any size, 5 or more units"], ["20", "20 or more units"], ["50", "50 or more units"], ["100", "100 or more units"]],
+  /* the one way in, used by every sale in the Terminal; data-own: the link is its own target inside a clickable row */
+  link: function (ref, what, cls) {
+    var a = link({v: "near", r: ref}, [ico("owner"), h("span", {class: "mt-near-lab"}, "Owners nearby")], cls, {title: "Private owners of similar buildings within a mile of this sale", "aria-label": "Owners nearby: " + (what || ""), "data-own": "1"});
+    a.addEventListener("click", function () { NearPage.tool = null; });
+    return a;
+  },
+  /* a sale open inside MAMF Deals, MarketIQ or TOPA Tracker: "25 owners nearby" in the bar above the tool. The tools do not
+     know the Terminal, so the bar looks at what is open (the same read-out "Open on its own" uses) while one is shown. */
+  tool: null, bar: {ref: null, sale: null, n: null},
+  watchTool: function () {
+    var B = NearPage.bar, t = MT.frames.active && MT.frames.active(), btn = $("mt-ctx-near"), cur = t && t !== "loanid" && t !== "owner360" && App.ready ? MT.frames.current(t) : null, ref = cur && cur.ref || null;
+    if (ref === B.ref) return;
+    B.ref = ref; B.sale = null; if (btn) btn.hidden = true;
+    if (!ref || !/^(md:|miq:|topa:comps\/)/.test(ref)) return;
+    W.call("nearRef", {ref: ref}).then(function (x) {
+      if (B.ref !== ref) return; if (x && x.loading) { B.ref = null; return; }
+      if (!x || !x.ref) return;
+      B.sale = x.ref;
+      if (!btn) {
+        btn = h("button", {class: "mt-btn mt-btn--sm mt-ctx-near", id: "mt-ctx-near", type: "button", title: "Private owners of similar buildings within a mile of this sale"}, ico("owner"), h("span", {class: "mt-btn-label"}));
+        btn.addEventListener("click", function () {
+          var c = MT.frames.current(MT.frames.active()); if (!c || c.ref !== B.ref) { NearPage.watchTool(); return; }   /* another sale was opened in the tool a moment ago: the button follows first */
+          if (!B.sale) return; NearPage.tool = {ref: B.sale, tool: MT.frames.active(), open: B.ref}; go({v: "near", r: B.sale}); });
+        var ctx = $("mt-top-ctx"); ctx.insertBefore(btn, $("mt-fresh"));
+      }
+      var say = function (n) { btn.querySelector(".mt-btn-label").textContent = Today.nearText(n); btn.hidden = n === 0; };
+      say(null);
+      var ask = function (k) { W.call("nearCounts", {refs: [x.ref], today: etToday()}).then(function (c) { if (B.ref !== ref) return; var n = c && c.counts ? c.counts[x.ref] : null; if (n != null) say(n); else if (k < 400) setTimeout(function () { ask(k + 1); }, c && c.loading ? 500 : 12); }); };
+      ask(0);
+    });
+  },
   DIST: [["c12", "Closest 12"], ["0.25", "¼ mile"], ["0.5", "½ mile"], ["1", "1 mile"]],
   mount: function (el) { NearPage.el = el; },
-  reset: function () { NearPage.m = null; NearPage.st = {}; NearPage.params = null; NearPage.tries = 0; if (NearPage.el) clear(NearPage.el); },
+  reset: function () { NearPage.tool = null; NearPage.bar = {ref: null, sale: null, n: null}; var bb = $("mt-ctx-near"); if (bb) bb.remove(); NearPage.m = null; NearPage.st = {}; NearPage.params = null; NearPage.tries = 0; if (NearPage.el) clear(NearPage.el); },
   state: function () { var r = NearPage.params.r; return NearPage.st[r] || (NearPage.st[r] = {d: "c12", range: "sim", sel: null}); },
   show: function (p) {
     NearPage.params = p;
@@ -2826,6 +2883,7 @@ Views.register("today", Today);
 Views.register("search", SearchPage);
 Views.register("rec", Rec);
 Views.register("near", NearPage);
+setInterval(NearPage.watchTool, 700);
 Views.register("watch", WatchPage);
 Search.wire();
 

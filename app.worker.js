@@ -1452,7 +1452,12 @@ function record(D, ref, opt) {
   /* the Owner 360 owner of each Owner 360 property among the links */
   me.owner.props.forEach(function (p) { if (p.owner) p.ownerRef = p.owner.ref; });
   /* who to call: the index's cards now; the page adds the live detail's when it arrives */
-  if (opt.contacts) me.contacts = contactsModel(D, ref, null, opt.point);
+  if (opt.contacts) {
+    me.contacts = contactsModel(D, ref, null, opt.point);
+    /* "Owners nearby" (near.js) on every sale: each row of Sales, and the page itself (its own sale, else the newest) */
+    rows.forEach(function (r) { r.near = nearRef(D, r.ref); });
+    me.near = nearRef(D, R.t === "lid" ? "" : ref) || (rows.filter(function (r) { return r.near; })[0] || {}).near || null;
+  }
   me.ok = true;
   return me;
 }
@@ -1699,6 +1704,38 @@ function todayModel(D, opt) {
   return {ok: true, today: today, groups: groups, built: J.built_at, todayEt: J.today_et};
 }
 var EV_WHEN = {mat: "Due", hap: "Expires", ofs: "Filed", distress: "Filed"};
+/* which region something is in: dmv (DC, Montgomery, Prince George's, Northern Virginia), baltimore (city and county),
+   evirginia (Richmond, Hampton Roads and the rest of eastern Virginia), wv, pa, or outlying (everything else). By state,
+   by LoanID market, then by the county its pin stands in; without a pin, by the county MAMF Deals has for its city. */
+var MARKET_REGION = {dc: "dmv", montgomery: "dmv", princegeorges: "dmv", nova: "dmv", baltimore: "baltimore", hampton: "evirginia"}, FIPS = {MD: 24, VA: 51};
+function inShape(s, x, y) {
+  var c = false;
+  for (var i = 1, j = s.length - 2; i < s.length; j = i, i += 2) { var yi = s[i + 1], yj = s[j + 1]; if ((yi > y) !== (yj > y) && x < (s[j] - s[i]) * (y - yi) / (yj - yi) + s[i]) c = !c; }
+  return c;
+}
+function shapeRegion(pin, st) {
+  var hit = function (lat, lng) { var x = lng * 1e4, y = lat * 1e4; for (var r in REGION_SHAPES) if (REGION_SHAPES[r].some(function (s) { return s[0] === FIPS[st] && inShape(s, x, y); })) return r; return null; };
+  var r = hit(pin[0], pin[1]), e = 0.0012;
+  /* the outlines are simplified: a pin on a county line can fall in the hair between two of them */
+  return r || hit(pin[0] + e, pin[1]) || hit(pin[0] - e, pin[1]) || hit(pin[0], pin[1] + e) || hit(pin[0], pin[1] - e) || "outlying";
+}
+function regionOf(D, ref) {
+  if (!D.rg) D.rg = new Map(); if (D.rg.has(ref)) return D.rg.get(ref);
+  var R = D.rec(ref), o = R ? R.o : {}, st = String(o.st || "").toUpperCase(), r = null;
+  if (R && (R.t === "topa" || R.t === "topac") || st === "DC") r = "dmv";
+  else if (st === "PA") r = "pa";
+  else if (st === "WV") r = "wv";
+  else if (o.market && MARKET_REGION[o.market]) r = MARKET_REGION[o.market];
+  else if (st === "MD" || st === "VA") {
+    var pin = R ? pinOf(D, R.ref) : null;
+    if (pin) r = shapeRegion(pin, st);
+    else {
+      if (!D.cityReg) { D.cityReg = new Map(); var T = D.T.md; if (T) T.rows.forEach(function (x) { var p = T.get(x, "pin"), k = T.get(x, "st") + "|" + String(T.get(x, "city") || "").toLowerCase(), s2 = T.get(x, "st"); if (isPin(p) && FIPS[s2] && !D.cityReg.has(k)) D.cityReg.set(k, shapeRegion(p, s2)); }); }
+      r = D.cityReg.get(st + "|" + String(o.city || "").toLowerCase()) || "outlying";
+    }
+  } else r = R && st ? "outlying" : null;
+  D.rg.set(ref, r); return r;
+}
 function todayItem(D, it, today) {
   var R = D.rec(it.ref), o = R ? R.o : {}, x = {key: it.kind + "|" + it.ref + "|" + (it.date || ""), kind: it.kind, ref: it.ref, date: it.date, open: it.ref, missing: !R};
   var place = function (city, st) { return [city, st].filter(Boolean).join(", "); };
@@ -1761,6 +1798,7 @@ function todayItem(D, it, today) {
   x.call = contactBrief(D, x.open);
   x.watchRefs = uniq([it.ref, x.watchRef].concat(D.edges(it.ref).filter(function (e) { return e[1] !== "possible"; }).map(function (e) { return e[0]; })));
   x.label = x.addr;
+  x.region = regionOf(D, it.ref) || (it.kind === "topa_new" || it.kind === "lid_recorder" ? "dmv" : it.market && MARKET_REGION[it.market]) || regionOf(D, x.open) || "outlying";
   return x;
 }
 
@@ -2091,6 +2129,7 @@ var OPS = {
     return {ok: true};
   }
 };
+importScripts("regions.js");          /* county outlines for the Today page's regions */
 importScripts("near.js");             /* owners near a sale, the call brief; uses everything above */
 
 self.onmessage = function (e) {

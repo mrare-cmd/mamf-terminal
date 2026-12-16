@@ -347,16 +347,25 @@ function addLine(list, b, miles) {
 }
 
 /* ============================================================================================ owners near a sale */
+/* a sale in MAMF Deals, MarketIQ or TOPA Tracker's comps, or LoanID's last sale of a building */
+function isSale(R) { return !!R && (R.t === "md" || R.t === "miqs" || R.t === "topac" || R.t === "lid" && isDate(R.o.sale_date)); }
+/* the sale to ask about for anything a user has open: itself, or the sale a MarketIQ listing closed with; null when there
+   is none or no LoanID building within a mile of it */
+function nearRef(D, ref) {
+  var R = D.rec(ref); if (R && R.t === "miql") R = R.o.sale_ref ? D.rec(R.o.sale_ref) : null;
+  return isSale(R) && !R.o.pending && hasNear(D, R.ref) ? R.ref : null;
+}
 /* the sale's figures, with every tool's record of it (the index's own grouping) */
 function saleFacts(D, ref) {
-  var R = D.rec(ref); if (!R || (R.t !== "md" && R.t !== "miqs" && R.t !== "topac")) return null;
+  var R = D.rec(ref); if (!R || !isSale(R)) return null;
   if (!D.sf) D.sf = new Map(); if (D.sf.has(R.ref)) return D.sf.get(R.ref);
   var g = D.saleOf.get(R.ref), mem = g != null ? D.groups[g].filter(function (r) { return D.byRef.has(r); }) : [R.ref];
-  var row = saleRow(D, R.ref, mem, null, false), o = R.o;
+  var row = saleRow(D, R.ref, mem, null, R.t === "lid"), o = R.o;
+  if (R.t === "lid") o = Object.assign({}, o, {date: o.sale_date, price: o.sale_price, ppu: null, units: unitsOf(D, R.ref).units, buyer: null, seller: null, yb: null, pending: 0});
   var all = mem.map(function (r) { return D.rec(r); }), pick = function (k) { if (o[k] != null && o[k] !== "") return o[k]; var x = all.filter(function (y) { return y.t !== "lid" && y.o[k] != null && y.o[k] !== ""; })[0]; return x ? x.o[k] : null; };
   var pin = pinOf(D, R.ref), parts = partsOf(D, o.addr);
   /* its building in LoanID: the index's link, else the LoanID building at this address */
-  var bld = D.edges(R.ref).filter(function (e) { return e[1] === "same" && /^lid:/.test(e[0]); }).map(function (e) { return e[0]; }).sort()[0] ||
+  var bld = R.t === "lid" ? R.ref : D.edges(R.ref).filter(function (e) { return e[1] === "same" && /^lid:/.test(e[0]); }).map(function (e) { return e[0]; }).sort()[0] ||
     (pin ? lidWithin(D, pin, NEAR.same).sort(function (a, b) { return a[1] - b[1]; }).map(function (x) { return x[0]; }).filter(function (r) { return AK.partsMatch(partsOf(D, D.rec(r).o.addr), parts); })[0] : null) || R.ref;
   /* a part-interest price never shows as a price per unit: the building page's own rule */
   var rec = record(D, bld, {today: etToday()}), mine = rec.ok && rec.sales ? rec.sales.items.filter(function (s) { return (s.members || [s.ref]).indexOf(R.ref) >= 0; })[0] : null;
@@ -478,4 +487,5 @@ OPS.nearExport = function (m) {
   var r = callList(D, (m.items || []).filter(function (it) { var b = B(it.ref); return b && !b.changed && !b.unsure; }), {only: ["owner", "contacts"], leave: function (ref, row) { return row.sold || notTheirs(B(ref), row); }});
   r.ok = true; return r;
 };
+OPS.nearRef = function (m) { if (!S.cur || !S.cur.links) return {ok: false, loading: true}; return {ok: true, ref: nearRef(S.cur, m.ref)}; };
 OPS.brief = function (m) { if (!S.cur) return {ok: false, loading: true}; return buildingBrief(S.cur, m.ref, {today: m.today}); };
