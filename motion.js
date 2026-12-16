@@ -41,7 +41,20 @@ function play(el, d) {
   if (d > 0 && host) host.classList.add("is-sliding");   /* 14 px to the right must not flash a scrollbar */
   var a = el.animate([{opacity: 0, transform: d ? "translateX(" + d * 14 + "px)" : "none"}, {opacity: 1, transform: "none"}], {duration: d ? 220 : 160, easing: OUT});
   var n = ++slides, done = function () { if (host && n === slides) host.classList.remove("is-sliding"); };
-  a.onfinish = done; a.oncancel = done; setTimeout(done, 500);
+  a.onfinish = done; a.oncancel = done; setTimeout(done, 700);
+  settle(a);
+}
+/* a page that has just been filled takes the browser some tens of ms to lay out and paint. Started at once, the movement
+   stands still for that long and then skips: it waits at its first frame until two frames in a row came on time (about
+   30 ms on a page that is quick), at most 120 ms. The timer is for a tab in the background, which gets no frames. */
+function settle(a) {
+  var go = function () { if (a.playState === "paused") a.play(); }, last = 0, good = 0, t0 = performance.now();
+  a.pause(); setTimeout(go, 160);
+  requestAnimationFrame(function f(t) {
+    if (a.playState !== "paused") return;
+    good = last && t - last < 24 ? good + 1 : 0; last = t;
+    if (good >= 2 || performance.now() - t0 > 120) go(); else requestAnimationFrame(f);
+  });
 }
 /* a page is being shown. Today and the Watchlist are drawn at once; a record or a search is drawn when the index answers
    (some tens of ms), so it is held invisible until then, at most 150 ms: without that the LAST building showed for a
