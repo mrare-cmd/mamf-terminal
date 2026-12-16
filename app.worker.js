@@ -1610,6 +1610,14 @@ function todayKept(D, today) {
   /* one row per item: the same building, kind and date once */
   var dedupe = function (l) { var s = new Set(); return l.filter(function (it) { var k = it.kind + "|" + it.ref + "|" + (it.date || "") + "|" + (it.type || it.title || ""); if (s.has(k)) return false; s.add(k); return true; }); };
   Object.keys(K).forEach(function (k) { K[k] = dedupe(K[k]); });
+  /* one recorded document on several parcels of one address (a loan over five lots of 1400 W St NW, 2026-12-09) is one
+     row that says how many parcels, not the same line over and over */
+  var rk = new Map();
+  K.lid_recorder = K.lid_recorder.filter(function (it) {
+    var k = String(it.title || it.ref).toUpperCase() + "|" + it.date + "|" + (it.sub || ""), f = rk.get(k);
+    if (f) { f.parcels++; return false; }
+    rk.set(k, it); it.parcels = 1; return true;
+  });
   /* sales: MAMF Deals' newest and MarketIQ's newest import, one row per CoStar sale (MAMF Deals' row first) */
   var sales = [], sk = new Set();
   K.md_latest.concat(K.miq_sale_new).forEach(function (it) {
@@ -1681,6 +1689,7 @@ function todayItem(D, it, today) {
     x.tier = o.tier; x.score = o.score; x.dueDays = dd;
   } else if (it.kind === "lid_recorder") {
     x.what = String(it.sub || "").split(" · ")[0] || "Recorder filing";
+    if (it.parcels > 1) x.faint = it.parcels + " parcels";
     x.fig = u; x.when = when("Recorded");
   } else if (it.kind === "miq_listing_new") {
     x.what = (o.firm ? "Listed by " + prettyName(o.firm) : "Listed") + (u ? ", " + u : "");

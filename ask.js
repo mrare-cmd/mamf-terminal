@@ -230,7 +230,7 @@ function render() {
     var empty = h("div", {class: "mt-ask-empty"}, h("p", {text: "Ask in plain words. The answer comes from LoanID, Owner 360, TOPA Tracker, MarketIQ and MAMF Deals, with a link to each record it names."}), h("p", {class: "mt-ask-eg", text: "For example"}));
     EXAMPLES.forEach(function (q) { empty.appendChild(h("button", {class: "mt-ask-example", type: "button", text: q, on: {click: function () { ask(q); }}})); });
     el.log.appendChild(empty);
-  } else S.items.forEach(function (it, i) { var n = drawItem(it); if (i < S.items.length - 1) n.setAttribute("aria-live", "off"); el.log.appendChild(n); });   /* only the newest is read out */
+  } else S.items.forEach(function (it, i) { var n = drawItem(it); if (i < S.items.length - 1) n.setAttribute("aria-live", "off"); var st = it.pending ? "asked" : "answered"; if (it.drawn !== st) { it.drawn = st; n.classList.add("is-fresh"); } el.log.appendChild(n); });   /* only the newest is read out */
   el.clear.hidden = !S.items.length;
   meter(null);
   el.log.scrollTop = el.log.scrollHeight;

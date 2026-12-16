@@ -745,8 +745,12 @@ tr:hover > .mt-note-cell:empty::before, tr:focus-within > .mt-note-cell:empty::b
 /* ------------------------------------------------------------------ record page (building and owner)
    One column. No side index: the sticky header compresses on scroll and then carries the section links. */
 .mt-record { max-width: 1240px; padding: 0 var(--mt-gutter) var(--mt-s8); }
+/* --mt-rec-shift: how much taller the full header is than the compact one (app.js Rec.sticky). The full header sticks
+   when only its last compact-height strip is left; the compact one then stands exactly there, with the difference as
+   its top margin, so the page below never moves. The sentinel marks that point. */
+.mt-rec-sentinel { position: relative; top: var(--mt-rec-shift, 0px); height: 1px; margin-bottom: -1px; }
 .mt-rec-head {
-  position: sticky; top: 0; z-index: 5;
+  position: sticky; top: calc(-1 * var(--mt-rec-shift, 0px)); z-index: 5;
   display: flex; align-items: flex-start; gap: var(--mt-s4);
   margin: 0 -8px; padding: var(--mt-s5) 8px var(--mt-s4);
   background: var(--mt-bg);
@@ -774,7 +778,7 @@ tr:hover > .mt-note-cell:empty::before, tr:focus-within > .mt-note-cell:empty::b
 }
 .mt-rec-nav-n { font-weight: 400; color: var(--mt-text-3); }
 /* the shell adds .is-compact once the head sticks (IntersectionObserver on a sentinel) */
-.mt-rec-head.is-compact { align-items: center; padding: 10px 8px 9px; border-bottom: 1px solid var(--mt-line); gap: var(--mt-s5); }
+.mt-rec-head.is-compact { top: 0; margin-top: var(--mt-rec-shift, 0px); align-items: center; padding: 10px 8px 9px; border-bottom: 1px solid var(--mt-line); gap: var(--mt-s5); }
 .mt-rec-head.is-compact .mt-rec-head-main { flex: 0 1 auto; max-width: 300px; }
 .mt-rec-head.is-compact .mt-h1 { font-size: var(--mt-fs-h2); line-height: 28px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mt-rec-head.is-compact .mt-rec-sub, .mt-rec-head.is-compact .mt-rec-also,
@@ -837,7 +841,7 @@ tr:hover > .mt-note-cell:empty::before, tr:focus-within > .mt-note-cell:empty::b
 .mt-pop tr.is-used td { background: var(--mt-bg-subtle); }
 
 /* sections: hairline above, title left, provenance right. Never inside cards. */
-.mt-section { margin-top: var(--mt-s7); padding-top: 20px; border-top: 1px solid var(--mt-line); scroll-margin-top: calc(var(--mt-rec-head-h) + 8px); }
+.mt-section { margin-top: var(--mt-s7); padding-top: 20px; border-top: 1px solid var(--mt-line); scroll-margin-top: 0; }   /* #mt-view's scroll-padding already leaves room for the header; both together left the section 76 px low and the line under the one before it */
 .mt-section--first { margin-top: var(--mt-s4); }
 .mt-section-head { display: flex; align-items: baseline; gap: var(--mt-s3); margin-bottom: var(--mt-s3); flex-wrap: wrap; }
 .mt-section-title { font-size: var(--mt-fs-h2); line-height: var(--mt-lh-h2); font-weight: 600; }
@@ -1143,7 +1147,7 @@ body:has(> .mt-dialog-backdrop) .mt-renew-panel { z-index: 55; }
   .mt-app { display: block; height: auto; overflow: visible; min-width: 0; }
   #mt-rail, #mt-top, #mt-stage, #mt-toast, .mt-rec-actions, .mt-rec-nav, .mt-row-menu, .mt-pop { display: none !important; }
   #mt-view { overflow: visible; }
-  .mt-rec-head { position: static; }
+  .mt-rec-head, .mt-rec-head.is-compact { position: static; margin-top: 0; }
   .mt-table th { position: static; }
 }
 

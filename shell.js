@@ -68,6 +68,7 @@ var CFG = {tools: Object.create(null)};
 DRV.order.forEach(function (t) { CFG.tools[t] = "embed"; });
 function loadConfig() {
   return fetch("config.json", {cache: "no-cache"}).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+    if (j && j.motion === false) CFG.motion = false;   /* site/motion.js */
     if (j && j.tools && typeof j.tools === "object") Object.keys(j.tools).forEach(function (k) { if (DRV.tool(k) && /^(embed|newtab|off)$/.test(j.tools[k])) CFG.tools[k] = j.tools[k]; });
   }).catch(function () {});
 }
@@ -81,7 +82,7 @@ MT.toast = function (text, opt) {
   var host = $("mt-toast"); if (!host) return;
   host.textContent = "";
   var t = document.createElement("div"); t.className = "mt-toast" + (opt.tone === "error" ? " is-error" : ""); t.setAttribute("role", "status");
-  var close = function () { clearTimeout(toastT); if (t.parentNode) t.parentNode.removeChild(t); };
+  var close = function () { clearTimeout(toastT); if (MT.motion) MT.motion.leave(t, 8); if (t.parentNode) t.parentNode.removeChild(t); };
   var m = document.createElement("span"); m.className = "mt-toast-msg"; m.textContent = text; t.appendChild(m);
   if (opt.action) {
     var b = document.createElement("button"); b.type = "button"; b.className = "mt-toast-act"; b.textContent = opt.action.label;
@@ -117,7 +118,7 @@ MT.confirm = function (o) {
     var rp = document.getElementById("mt-renew"); if (rp) rp.setAttribute("inert", "");
     var done = function (v) {
       if (confirmOpen !== done) return;
-      confirmOpen = null; bd.remove();
+      confirmOpen = null; bd.remove(); if (MT.motion && !gateMode) MT.motion.scrim();
       if (rp && !document.querySelector(".mt-dialog-backdrop")) rp.removeAttribute("inert");
       try { if (opener && opener.focus && document.contains(opener)) opener.focus(); } catch (e) {}
       res(v);
@@ -292,6 +293,7 @@ function endSession(why, msg, opt) {
 function dropSession(msg) { endSession("drop", msg); }
 /* nothing of the last person stays on screen behind the gate: the pages, the search box and its panel, the toast */
 function clearPage() {
+  if (MT.motion) MT.motion.wipe();
   Views.resetAll();
   Ctx.back = null; Ctx.fresh = Object.create(null);
   var q = $("mt-q"); if (q) { q.value = ""; q.blur(); }
@@ -799,6 +801,7 @@ var Frames = (function () {
     guardFetch(rec, w);
     freezeDoc(rec, w, d);
     rec.cssPending = true; injectCss(rec);
+    if (MT.motion) MT.motion.listen(w);   /* a key or a click inside the tool counts too */
     w.addEventListener("keydown", Keys.capture, true);
     w.addEventListener("click", function (e) { frameClick(rec, e); }, true);
     guardOpen(rec, w);
@@ -1034,6 +1037,7 @@ var Frames = (function () {
     var hiddenMs = rec.hidden ? now() - rec.hiddenAt : 0;
     rec.hidden = false;
     rec.el.classList.remove("mt-off");
+    if (MT.motion) MT.motion.frame(rec.el);
     rec.el.removeAttribute("inert");
     rec.el.removeAttribute("aria-hidden");
     applyFrozen(rec);
@@ -1249,7 +1253,7 @@ var Frames = (function () {
     Object.keys(R).forEach(function (k) { hideRec(R[k]); });
     Views.hideCurrent();
     var rec = create(tool, d.url(t));
-    setActive(tool);
+    setActive(tool); if (MT.motion) MT.motion.here();
     var ctx = ctxFor(rec);
     var t0 = now();
     if (!hasNav(t)) {
@@ -1451,6 +1455,7 @@ var Ctx = {
   /* back to the page the tool was opened from: a step back through this tab's history when that is where it was (so the
      browser's own Back afterwards does not land in the tool again), else that page in place of this entry */
   goBack: function () {
+    if (MT.motion) MT.motion.back();
     var b = Ctx.back; if (!b) return false;
     Ctx.back = null;
     MT.emit("back", b);
@@ -1568,7 +1573,7 @@ var Keys = {
   },
   closeSheet: function () {
     var s = $("mt-keys-sheet"); if (!s) return;
-    s.remove();
+    s.remove(); if (MT.motion) MT.motion.scrim();
     /* back where it was opened from, but not left highlighted on the rail */
     var o = Keys.opener; Keys.opener = null;
     if (o && o.closest && o.closest("#mt-rail")) o.blur();
@@ -1609,13 +1614,14 @@ var Views = (function () {
   function show(name, params) {
     if (!has(name)) name = defaultView();
     if (Frames.active()) Frames.hideAll();
-    var v = V[name];
+    var v = V[name], same = cur === name;
     if (cur && cur !== name && has(cur) && V[cur].el) { before(cur); V[cur].el.hidden = true; try { V[cur].impl.hide && V[cur].impl.hide(); } catch (e) { console.error(e); } }
     if (!v.el) v.el = section(name);
     if (!v.mounted) { v.mounted = true; try { v.impl.mount && v.impl.mount(v.el); } catch (e) { console.error(e); } }
     $("mt-view").hidden = false;
     v.el.hidden = false;
     cur = name;
+    if (MT.motion) MT.motion.page(v.el, name, same);   /* before the page draws itself: a drawn one says so (motion.content) */
     try { v.impl.show && v.impl.show(params || {}); } catch (e) { console.error(e); }
     Rail.mark({view: name});
     document.body.classList.add("mt-mode-view"); document.body.classList.remove("mt-mode-tool");
@@ -1779,6 +1785,7 @@ var Rail = {
       if (on) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
       el.classList.toggle("is-active", on);
     });
+    if (MT.motion) MT.motion.rail();
   },
   state: function (tool, st) {
     var el = document.querySelector('#mt-rail [data-tool="' + tool + '"]'); if (el) el.dataset.state = st;
@@ -1909,6 +1916,12 @@ function wireChrome() {
   Presence.wire();
   window.addEventListener("keydown", Keys.shell, true);
   window.addEventListener("storage", onStorage);
+  /* the brand goes to the first page in place; its href ("./") reloaded the whole site, open tools included */
+  var brand = document.querySelector(".mt-brand");
+  if (brand) brand.addEventListener("click", function (e) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || A.state !== "signed-in") return;
+    e.preventDefault(); Router.go({v: Views.defaultView()});
+  });
   /* a tab the browser restores from its back-forward cache missed every storage and broadcast event while it was
      frozen: re-check who is signed in before showing the last person's page (Ask review, 2026-12-11) */
   window.addEventListener("pageshow", function (e) {

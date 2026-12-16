@@ -467,7 +467,7 @@ var Menu = {
     });
   },
   close: function () {
-    if (Menu.el) { Menu.el.remove(); Menu.el = null; }
+    if (Menu.el) { if (MT.motion) MT.motion.leave(Menu.el); Menu.el.remove(); Menu.el = null; }
     if (Menu.owner) { Menu.owner.setAttribute("aria-expanded", "false"); Menu.owner = null; }
   }
 };
@@ -975,7 +975,7 @@ function backLink(params) {
     label = b.v === "search" ? "Results for “" + (b.params.q || "") + "”" : b.v === "watch" ? "Watchlist" : b.v === "rec" ? (b.title || "Back") : "Today";
   }
   var a = link(rt, [ico("arrow-left", 14), label], "mt-back");
-  a.addEventListener("click", function (e) { if (plainClick(e)) App.restoreNext = true; }, true);
+  a.addEventListener("click", function (e) { if (plainClick(e)) { App.restoreNext = true; if (MT.motion) MT.motion.back(); } }, true);
   return a;
 }
 function setTrailTitle(t) { var l = App.trail[App.trail.length - 1]; if (l) l.title = t; }
@@ -1067,7 +1067,7 @@ var Today = {
       shown += items.length;
       var expanded = Today.open[g.kind] !== false;
       var tog = h("button", {class: "mt-feed-toggle", type: "button", "aria-expanded": expanded ? "true" : "false"}, ico("chev-down"), g.title, " ", h("span", {class: "mt-feed-n"}, int(items.length)));
-      tog.addEventListener("click", function () { Today.open[g.kind] = !expanded; Today.render(); });
+      tog.addEventListener("click", function () { Today.open[g.kind] = !expanded; if (MT.motion) MT.motion.regroup(Today.el, g.kind, Today.render); else Today.render(); });
       var sec = h("section", {class: "mt-feed-group", dataset: {kind: g.kind, tool: TOOL_NAME[g.prov.tool] ? g.prov.tool : null}}, h("div", {class: "mt-feed-head"}, tog, h("span", {class: "mt-feed-prov" + (g.prov.stale || g.prov.behind ? " mt-prov is-stale" : ""), title: TOOL_NAME[g.prov.tool] + " is usually updated within " + g.prov.cadence + " days"}, g.prov.text)));
       if (expanded) {
         var list = h("div", {class: "mt-feed", role: "list", "aria-label": g.title});
@@ -1077,7 +1077,7 @@ var Today = {
         sec.appendChild(list);
         if (items.length > lim) {
           var more = h("button", {class: "mt-btn mt-btn--link mt-feed-more", type: "button"}, "Show all " + int(items.length));
-          more.addEventListener("click", function () { Today.showAll[g.kind] = true; Today.render(); });
+          more.addEventListener("click", function () { Today.showAll[g.kind] = true; if (MT.motion) MT.motion.regroup(Today.el, g.kind, Today.render); else Today.render(); });
           sec.appendChild(more);
         }
         roving(list, ".mt-feed-row", {open: function (r) { r._open(); }, keys: Today.rowKeys, onEdge: function (dir, r) { Today.edge(dir, r); }});
@@ -1218,7 +1218,7 @@ var SearchPage = {
     if (Search.input && !Search.input.value && q) Search.input.value = q;
     if (!App.ready) { if (App.empty) return emptyIndex(SearchPage.el, "Search"); skeleton(SearchPage.el, "page", q ? "Results for “" + q + "”" : "Search"); return; }
     if (!q.trim()) { SearchPage.render({groups: []}, p); return; }
-    Promise.all([W.call("search", {q: q, group: p.t || null, limit: 500}), p.t ? W.call("search", {q: q}) : null]).then(function (r) { SearchPage.render(r[0], p, r[1] || r[0]); Views.restore(p); });
+    Promise.all([W.call("search", {q: q, group: p.t || null, limit: 500}), p.t ? W.call("search", {q: q}) : null]).then(function (r) { if (SearchPage.params !== p || Views.cur !== "search") return; SearchPage.render(r[0], p, r[1] || r[0]); Views.restore(p); if (MT.motion) MT.motion.content(SearchPage.el); });
   },
   refresh: function () { SearchPage.show(SearchPage.params || {}); },
   render: function (r, p, all) {
@@ -1642,6 +1642,19 @@ var BIDI = /[‪-‮⁦-⁩]/g;
 function csvCell(v) { v = v == null ? "" : String(v).replace(BIDI, ""); if (/^\s*[=+\-@]|^[\t\r]/.test(v)) v = "'" + v; return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
 App.callCsv = function (rows) { return Call.exportCsv(rows); };
 
+/* to a section of this page: gliding after a click, at once after a key. Live detail that lands while it glides changes
+   the page under it (loadDetail): the glide is then started again, two frames later (a glide started in the same moment
+   the scroll position is written is cancelled with it). A turn of the wheel or a touch takes over for good. */
+var jumping = null;
+function jumpTo(s) {
+  var v = $("mt-view"), b = MT.motion ? MT.motion.scroll() : "auto"; if (!s || !v) return;
+  s.scrollIntoView({block: "start", behavior: b});
+  if (b !== "smooth") { jumping = null; return; }
+  var j = jumping = {s: s}, end = function () { if (jumping === j) jumping = null; };
+  v.addEventListener("scrollend", end, {once: true}); setTimeout(end, 1200);
+  v.addEventListener("wheel", end, {once: true, passive: true}); v.addEventListener("touchstart", end, {once: true, passive: true});
+}
+
 var Rec = {
   el: null, m: null, params: null, det: null, obs: null, scrollFn: null, showPossible: false,
   mount: function (el) { Rec.el = el; },
@@ -1653,12 +1666,13 @@ var Rec = {
     var want = p.r;
     W.call("record", {ref: want, today: etToday(), shelf: Data.shelf(), point: p.p || null}).then(function (m) {
       if (Rec.params !== p) return;
-      if (!m.ok) { Rec.missing(p); return; }
+      if (!m.ok) { Rec.missing(p); if (MT.motion) MT.motion.content(Rec.el); return; }
       Rec.m = m;
       setTrailTitle(m.title);
       Recent.addViewed({ref: m.ref, kind: m.kind, title: m.title, sub: m.kind === "owner" ? m.hq : m.placeShort, units: m.kind === "owner" ? m.units : m.units && m.units.used ? m.units.used.units : null});
       if (m.kind === "owner") Owner.render(m, p); else Rec.render(m, p);
       Views.restore(p);
+      if (MT.motion) MT.motion.content(Rec.el);
       /* opened to show one of its sections (an Owner 360 property's several TOPA filings) */
       var js = App.jumpSection; App.jumpSection = null;
       if (js && js.ref === m.ref && now() - js.at < 10000) { var sec = $(js.id); if (sec) sec.scrollIntoView({block: "start"}); }
@@ -1696,8 +1710,10 @@ var Rec = {
       var st = $("mt-view").scrollTop;
       if (m.kind === "owner") Owner.fill(m, d); else Rec.fill(m, d);
       Call.refresh(m.contacts, d, m.kind === "owner" ? Owner.callCtx(m) : Rec.callCtx(m)).then(function () { Views.reRestore(p); });
-      $("mt-view").scrollTop = st;
+      var j = jumping;
+      if (Math.abs($("mt-view").scrollTop - st) > 1) $("mt-view").scrollTop = st;
       Views.reRestore(p);
+      if (j) requestAnimationFrame(function () { requestAnimationFrame(function () { if (jumping === j && j.s.isConnected) jumpTo(j.s); }); });
     });
   },
   /* JOB 3: a LoanID id the live snapshot no longer has ("not in the current snapshot": LoanID re-keyed the property).
@@ -1723,13 +1739,38 @@ var Rec = {
       return Detail.get(ask).then(mark, function () { return mark({}); });
     });
   },
-  /* the compact sticky header and the section in view */
+  /* the compact sticky header and the section in view.
+     The header must never change how tall it is IN THE PAGE: until 2026-12-16 it shrank by about 106 px the moment the
+     page moved, which pulled everything below it up, put the scroll back to 0, grew it again, and so on: a gentle
+     (trackpad) scroll flickered and never got past 30 px. Now the full header scrolls away by itself until only its
+     last --mt-rec-head-h pixels are left (sticky top: minus the difference), and exactly there the compact one takes
+     over with a margin of the same difference above it. Same space before and after, so nothing below moves. */
   sticky: function (root, head, nav) {
     if (Rec.obs) { Rec.obs.disconnect(); Rec.obs = null; }
     var view = $("mt-view"), sent = root.querySelector(".mt-rec-sentinel");
-    var setH = function () { if (head.classList.contains("is-compact")) document.documentElement.style.setProperty("--mt-rec-head-h", Math.round(head.getBoundingClientRect().height) + "px"); };
-    Rec.obs = new IntersectionObserver(function (en) { var c = !en[0].isIntersecting; head.classList.toggle("is-compact", c); setH(); track(); }, {root: view, threshold: 0});
-    Rec.obs.observe(sent);
+    var measure = function () {   /* both heights, read in one go and put back before anything is painted */
+      if (!root.isConnected || !head.offsetParent) return;
+      var was = head.classList.contains("is-compact");
+      head.classList.add("is-measuring");
+      /* unrounded: at 125% or 150% display scaling the heights are fractions, and a rounded one would move the page by
+         part of a pixel at the switch, enough for the two states to chase each other again */
+      head.classList.remove("is-compact"); var full = head.getBoundingClientRect().height;
+      head.classList.add("is-compact"); var small = head.getBoundingClientRect().height;
+      head.classList.toggle("is-compact", was);
+      void head.offsetHeight; head.classList.remove("is-measuring");
+      document.documentElement.style.setProperty("--mt-rec-head-h", small + "px");
+      root.style.setProperty("--mt-rec-shift", Math.max(0, full - small) + "px");
+    };
+    measure();
+    var io = new IntersectionObserver(function (en) { var c = !en[en.length - 1].isIntersecting; if (c !== head.classList.contains("is-compact")) head.classList.toggle("is-compact", c); track(); }, {root: view, threshold: 0});
+    io.observe(sent);
+    /* a new width (window) or late text (the web font) changes the heights */
+    var seenW = 0, seenH = 0, ro = new ResizeObserver(function () {
+      var w = view.clientWidth, hh = head.offsetHeight; if (w === seenW && hh === seenH) return;
+      measure(); seenW = w; seenH = head.offsetHeight; track();
+    });
+    ro.observe(view); ro.observe(head);
+    Rec.obs = {disconnect: function () { io.disconnect(); ro.disconnect(); }};
     var links = Array.prototype.slice.call(nav.querySelectorAll("a"));
     var raf = 0;
     function track() {
@@ -1738,14 +1779,15 @@ var Rec = {
       /* the link underlined is the section whose band is pinned under the header: its top has passed the band's middle.
          No "bottom of the page = last link" rule (critic P5: it underlined In other tools under the Sales band). */
       var band = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--mt-sec-band-h")) || 48;
-      var top = view.getBoundingClientRect().top + head.getBoundingClientRect().height + band / 2, cur = links[0];
+      var top = Math.max(view.getBoundingClientRect().top, head.getBoundingClientRect().bottom) + band / 2, cur = links[0];
       links.forEach(function (a) { var sec = root.querySelector(a.getAttribute("href")); if (sec && sec.getBoundingClientRect().top <= top) cur = a; });
       links.forEach(function (a) { var on = a === cur; a.classList.toggle("is-current", on); if (on) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
+      if (MT.motion) MT.motion.under(nav, cur);
     }
     if (Rec.scrollFn) view.removeEventListener("scroll", Rec.scrollFn);
     Rec.scrollFn = function () { if (!raf) raf = requestAnimationFrame(track); };
     view.addEventListener("scroll", Rec.scrollFn, {passive: true});
-    links.forEach(function (a) { a.addEventListener("click", function (e) { e.preventDefault(); var s = root.querySelector(a.getAttribute("href")); if (s) { s.scrollIntoView({block: "start"}); var f = s.querySelector("h2"); if (f) { f.setAttribute("tabindex", "-1"); f.focus({preventScroll: true}); } } }); });
+    links.forEach(function (a) { a.addEventListener("click", function (e) { e.preventDefault(); var s = root.querySelector(a.getAttribute("href")); if (s) { jumpTo(s); var f = s.querySelector("h2"); if (f) { f.setAttribute("tabindex", "-1"); f.focus({preventScroll: true}); } } }); });
     track();
   },
   watchBtn: function (item, label) {
@@ -1864,7 +1906,7 @@ var Rec = {
   render: function (m, p) {
     var el = Rec.el; el.dataset.loaded = "1";
     var root = h("div", {class: "mt-record", dataset: {ref: m.ref}});
-    root.appendChild(h("div", {class: "mt-rec-sentinel", style: "height:1px;margin-bottom:-1px"}));
+    root.appendChild(h("div", {class: "mt-rec-sentinel"}));
     /* header */
     var also = Rec.also(m);
     var navs = [["sec-call", "Who to call", m.contacts ? m.contacts.n || 0 : null], ["sec-loan", "Loan", null], ["sec-owner", "Owner", null], ["sec-filings", "TOPA filings", m.filings.items.length], ["sec-listings", "Listings", m.listings.items.length], ["sec-sales", "Sales", m.sales.items.length], ["sec-links", "In other tools", m.links.items.length]];
@@ -1901,7 +1943,7 @@ var Rec = {
     });
     if (!part.length && !incl.length) return null;
     var p = h("p", {class: "mt-rec-also"});
-    var jump = function (text) { var a = h("a", {href: "#sec-links"}, text); a.addEventListener("click", function (e) { e.preventDefault(); var s = $("sec-links"); if (s) s.scrollIntoView({block: "start"}); }); return a; };
+    var jump = function (text) { var a = h("a", {href: "#sec-links"}, text); a.addEventListener("click", function (e) { e.preventDefault(); jumpTo($("sec-links")); }); return a; };
     if (part.length) {
       var l = part[0];
       add(p, "Part of "); add(p, jump(l.title)); add(p, " in " + TOOL_NAME[l.tool] + (part.length > 1 ? " and " + (part.length - 1) + " more" : "") + ". ");
@@ -2035,7 +2077,7 @@ var Rec = {
       blk.appendChild(Rec.dl([
         {k: "group", label: "Owner group", value: link({v: "rec", r: o.ref}, o.name)},
         /* critic B10: the outreach log is shown once, in Who to call */
-        {k: "outreach", label: "Outreach", value: (function () { var a = h("a", {href: "#sec-call", class: "mt-link-quiet"}, "In Who to call above"); a.addEventListener("click", function (e) { e.preventDefault(); var s = $("sec-call"); if (s) s.scrollIntoView({block: "start"}); }); return a; })()},
+        {k: "outreach", label: "Outreach", value: (function () { var a = h("a", {href: "#sec-call", class: "mt-link-quiet"}, "In Who to call above"); a.addEventListener("click", function (e) { e.preventDefault(); jumpTo($("sec-call")); }); return a; })()},
         i === 0 ? {k: "deed", label: m.owner.deedFrom === "deed" ? "Owner on the deed" : "Owner in LoanID", value: m.owner.deed.length ? m.owner.deed.join("; ") : null} : null,
         {k: "o360score", label: "Owner 360 call score", title: O360_TITLE, num: true, value: o.score != null ? [h("span", {class: "mt-score"}, String(o.score)), h("span", {class: "mt-faint"}, "out of 100")] : null},
         {k: "hq", label: "Based in", value: o.hq || null},
@@ -2275,7 +2317,7 @@ var Owner = {
     /* Owner 360's entity (LLC) names from the index join the deed names now; the live ones when they arrive */
     if (m.entities && m.entities.length && !m._entMerged) { m.deeds = NM.deeds(m.deeds.concat(m.entities), m.title); m._entMerged = true; }
     var root = h("div", {class: "mt-record mt-record--owner", dataset: {ref: m.ref}});
-    root.appendChild(h("div", {class: "mt-rec-sentinel", style: "height:1px;margin-bottom:-1px"}));
+    root.appendChild(h("div", {class: "mt-rec-sentinel"}));
     var nav = h("nav", {class: "mt-rec-nav", "aria-label": "Sections"},
       h("a", {href: "#sec-call"}, "Who to call ", h("span", {class: "mt-rec-nav-n"}, int(m.contacts && m.contacts.n || 0))),
       h("a", {href: "#o-bldg"}, "Buildings ", h("span", {class: "mt-rec-nav-n"}, int(m.buildings.length))),

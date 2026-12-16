@@ -1,0 +1,95 @@
+/* MAMF Terminal: motion (site/motion.js; rules in design/DESIGN.md section 18). Loads last.
+   Three lengths and three curves, and nothing else. Every length is 0 until the person uses the mouse or a finger
+   (<html data-motion="on">), so keyboard work is instant and nothing moves by itself.
+   In: ease-out, a little longer. Out: shorter. Menus and panels start at 96% of their size, never from nothing. */
+:root {
+  --mt-m1: 0ms; --mt-m2: 0ms; --mt-m3: 0ms;
+  --mt-out: cubic-bezier(.23, 1, .32, 1);
+  --mt-inout: cubic-bezier(.77, 0, .175, 1);
+  --mt-drawer: cubic-bezier(.32, .72, 0, 1);
+}
+:root[data-motion="on"] { --mt-m1: 120ms; --mt-m2: 170ms; --mt-m3: 240ms; }
+
+#mt-view.is-sliding { overflow-x: hidden; }
+
+/* ---- press: the control gives a little under the finger */
+.mt-btn, .mt-ask-btn, .mt-avatar { transition: background-color var(--mt-dur) var(--mt-ease), border-color var(--mt-dur) var(--mt-ease), color var(--mt-dur) var(--mt-ease), transform 120ms var(--mt-out); }
+.mt-btn:active:not(:disabled), .mt-ask-btn:active { transform: scale(.97); }
+.mt-btn--icon:active:not(:disabled) { transform: scale(.93); }
+.mt-btn--link:active:not(:disabled) { transform: none; }
+/* a pressed button is a little smaller: its edge must still count as the button, or a press there would be lost */
+.mt-btn { position: relative; }
+.mt-btn:active:not(:disabled)::after { content: ""; position: absolute; inset: -6px; }
+.mt-rail-item > .mt-ico { transition: transform 120ms var(--mt-out); }
+.mt-rail-item:active > .mt-ico { transform: scale(.9); }
+
+/* ---- menus and popovers grow out of the corner nearest their button */
+.mt-menu, .mt-pop {
+  transform-origin: top right;
+  transition: opacity var(--mt-m1) ease-out, transform var(--mt-m2) var(--mt-out), display var(--mt-m1) allow-discrete;
+}
+.mt-pop:not(.mt-pop--call) { transform-origin: 24px top; }
+.mt-menu[hidden], .mt-pop[hidden] { opacity: 0; transform: scale(.98); pointer-events: none; }
+@starting-style { .mt-menu, .mt-pop { opacity: 0; transform: scale(.96); } }
+.mt-leaving { transition: none; }
+/* the closing rows of a Today group (motion.js regroup) */
+.mt-folding { position: fixed; margin: 0 !important; pointer-events: none; }
+.mt-folding .mt-feed-head { visibility: hidden; position: static !important; }
+
+/* ---- dialogs: centred, so they open from their own centre */
+.mt-dialog-backdrop { transition: background-color var(--mt-m2) ease-out; }
+.mt-dialog { transition: opacity var(--mt-m2) ease-out, transform var(--mt-m3) var(--mt-out); }
+@starting-style { .mt-dialog-backdrop { background-color: rgba(22, 24, 29, 0); } .mt-dialog { opacity: 0; transform: scale(.97); } }
+.mt-scrim-out { position: fixed; inset: 0; z-index: 59; pointer-events: none; background: rgba(22, 24, 29, .28); }
+
+/* ---- toast: up from its corner */
+.mt-toast { transition: opacity var(--mt-m2) ease-out, transform var(--mt-m3) var(--mt-out); }
+@starting-style { .mt-toast { opacity: 0; transform: translateY(14px); } }
+.mt-toast.mt-leaving { z-index: 90; transition: none; }
+
+/* ---- Ask: a drawer out of its button */
+.mt-ask-panel {
+  transform-origin: calc(100% - 36px) calc(100% + 24px);
+  transition: opacity var(--mt-m2) ease-out, transform var(--mt-m3) var(--mt-drawer), display var(--mt-m1) allow-discrete;
+}
+.mt-ask-panel[hidden] { opacity: 0; transform: scale(.97) translateY(6px); pointer-events: none; transition-duration: var(--mt-m1); }
+@starting-style { .mt-ask-panel { opacity: 0; transform: scale(.94) translateY(10px); } }
+/* only what has just arrived: the question when it is asked, the answer when it comes */
+.mt-ask-item.is-fresh > :last-child, .mt-ask-item.is-fresh > .mt-ask-answer { animation: mt-arrive var(--mt-m3) var(--mt-out) both; }
+@keyframes mt-arrive { from { opacity: 0; transform: translateY(5px); } }
+
+/* ---- a tool: "Opening ..." clears away to show it; the note over it drops in */
+.mt-stage-wait { transition: opacity var(--mt-m2) ease-out, display var(--mt-m2) allow-discrete; }
+.mt-stage-wait[hidden] { opacity: 0; pointer-events: none; }
+.mt-stage-note { transition: opacity var(--mt-m2) ease-out, transform var(--mt-m3) var(--mt-out); }
+@starting-style { .mt-stage-note { opacity: 0; transform: translate(-50%, -8px); } }
+.mt-renew-panel { transition: opacity var(--mt-m2) ease-out, transform var(--mt-m3) var(--mt-out); }
+@starting-style { .mt-renew-panel { opacity: 0; transform: translateY(10px); } }
+
+/* ---- the rail's selected item: one block that slides from tool to tool (motion.js rail) */
+#mt-rail { position: relative; }
+.mt-rail-ind {
+  position: absolute; top: 0; left: var(--mt-s1); right: var(--mt-s1); height: 0; border-radius: var(--mt-r-md);
+  background: var(--mt-bg-selected); pointer-events: none; opacity: 0;
+  transition: transform var(--mt-m3) var(--mt-inout), height var(--mt-m3) var(--mt-inout), opacity var(--mt-m1) ease-out, background-color var(--mt-m3) ease;
+}
+.mt-rail-ind[data-shown="1"] { opacity: 1; }
+#mt-rail.has-ind .mt-rail-item.is-active, #mt-rail.has-ind .mt-rail-item[data-tool].is-active { background: transparent; }
+
+/* ---- the line under the section in view slides along the header (motion.js under) */
+.mt-rec-nav { position: relative; }
+.mt-rec-ind {
+  position: absolute; left: 0; bottom: 0; width: 100px; height: 3px; transform-origin: 0 50%; pointer-events: none; opacity: 0;
+  transition: transform var(--mt-m3) var(--mt-out), background-color var(--mt-m3) ease;
+}
+.mt-rec-ind[data-shown="1"] { opacity: 1; }
+.mt-rec-nav.has-ind a.is-current::after, .mt-rec-nav.has-ind a[aria-current="true"]::after { content: none; }
+/* the section links fade in as the compact header takes over (scrolling, so whatever was used last does not matter) */
+.mt-rec-head.is-compact .mt-rec-nav { transition: opacity 140ms ease-out; }
+@starting-style { .mt-rec-head.is-compact .mt-rec-nav { opacity: 0; } }
+.mt-rec-head.is-measuring .mt-rec-nav { transition: none; }   /* app.js Rec.sticky measure(): not a real switch */
+
+@media (prefers-reduced-motion: reduce) {
+  .mt-btn:active:not(:disabled), .mt-ask-btn:active, .mt-rail-item:active > .mt-ico { transform: none; }
+}
+@media print { .mt-rail-ind, .mt-rec-ind, .mt-scrim-out, .mt-leaving { display: none !important; } }
